@@ -13,9 +13,11 @@ import type {
 	DataIndex,
 	DeepDiveTab,
 	ExampleManifest,
+	ExpandedBlockId,
 	ModelMeta,
 	PopoverKind,
 	Qwen3Config,
+	SamplingMode,
 	TensorMap,
 	WeightsMeta
 } from '#lib/types';
@@ -51,24 +53,39 @@ class AppStore {
 	weightsGlobal = $state<TensorMap | null>(null);
 	weightsLayer = $state<TensorMap | null>(null);
 
-	layer = $state<number>(14);
-	head = $state<number>(0);
+	// Transformer Explainer core visual states
+	layer = $state<number>(0); // Starts at Block 1 of 28 (layer 0), just like original!
+	head = $state<number>(0); // Head 1 of 16
 	tokenIdx = $state<number>(0);
+	expandedBlock = $state<ExpandedBlockId>(null); // Collapsed by default!
+
+	hoveredMatrixCell = $state<{ row: number | null; col: number | null }>({
+		row: null,
+		col: null
+	});
 	hoveredKeyIdx = $state<number | null>(null);
 	hoveredQueryIdx = $state<number | null>(null);
+	hoveredProbIdx = $state<number | null>(null);
+	activeResidual = $state<'attn' | 'mlp' | null>(null);
+	isBlockBoundingActive = $state<boolean>(false);
+	cursorTooltip = $state<{ text: string; x: number; y: number } | null>(null);
 
 	attnStage = $state<AttentionStage>('probs');
-	decodeStep = $state<number>(0); // 0 = prefill prompt; 1..N = after generating k tokens
+	decodeStep = $state<number>(0);
 
-	temperature = $state<number>(1.0);
-	topK = $state<number>(20);
-	topP = $state<number>(0.95);
+	temperature = $state<number>(0.8);
+	samplingMode = $state<SamplingMode>('top-k');
+	topK = $state<number>(5);
+	topP = $state<number>(0.9);
 
 	popover = $state<PopoverKind>(null);
 	deepDiveTab = $state<DeepDiveTab>('logit-lens');
 
 	tourOpen = $state<boolean>(true);
 	tourStep = $state<number>(0);
+	tourHighlightId = $state<string | null>(null);
+
+	layoutRevision = $state<number>(0);
 
 	loading = $state<boolean>(true);
 	layerLoading = $state<boolean>(false);
@@ -105,11 +122,13 @@ class AppStore {
 		computeSamplingFunnel(
 			this.activeCandidates,
 			this.temperature,
-			this.topK,
-			this.topP,
+			this.samplingMode === 'top-k' ? this.topK : 50,
+			this.samplingMode === 'top-p' ? this.topP : 1.0,
 			this.activeFullLogits
 		)
 	);
+
+	predictedToken = $derived(this.sampling.items[0] ?? null);
 
 	softmaxCheck = $derived.by(() => {
 		const scores = this.layerTensors?.scores;
@@ -123,6 +142,22 @@ class AppStore {
 		);
 	});
 
+	bumpLayout() {
+		this.layoutRevision += 1;
+	}
+
+	toggleExpand(id: Exclude<ExpandedBlockId, null>) {
+		this.expandedBlock = this.expandedBlock === id ? null : id;
+		this.bumpLayout();
+	}
+
+	setExpanded(id: ExpandedBlockId) {
+		if (this.expandedBlock !== id) {
+			this.expandedBlock = id;
+			this.bumpLayout();
+		}
+	}
+
 	async init() {
 		this.loading = true;
 		this.error = null;
@@ -133,13 +168,16 @@ class AppStore {
 			this.modelId = firstModel;
 			const exList = idx.models[0]?.examples ?? [];
 			const preferred =
-				exList.find((e) => e.id === 'poem') ?? exList[0];
+				exList.find((e) => e.id === 'capital') ??
+				exList.find((e) => e.id === 'poem') ??
+				exList[0];
 			if (preferred) this.exampleId = preferred.id;
 			await this.reloadModelAndExample(true);
 		} catch (e) {
 			this.error = e instanceof Error ? e.message : String(e);
 		} finally {
 			this.loading = false;
+			this.bumpLayout();
 		}
 	}
 
@@ -147,6 +185,7 @@ class AppStore {
 		if (newModelId === this.modelId && this.modelMeta) return;
 		this.modelId = newModelId;
 		await this.reloadModelAndExample(false);
+		this.bumpLayout();
 	}
 
 	async selectExample(newExampleId: string) {
@@ -154,6 +193,7 @@ class AppStore {
 		this.exampleId = newExampleId;
 		this.decodeStep = 0;
 		await this.reloadModelAndExample(true);
+		this.bumpLayout();
 	}
 
 	private async reloadModelAndExample(resetTokenToLast: boolean) {
@@ -196,7 +236,6 @@ class AppStore {
 				this.decodeStep = 0;
 			}
 
-			// Background-load sibling model metadata & manifest for 0.6B vs 1.7B comparison
 			const sibling = this.index?.models.find((m) => m.id !== this.modelId);
 			if (sibling) {
 				Promise.all([
@@ -226,24 +265,26 @@ class AppStore {
 	}
 
 	async setLayer(nextLayer: number) {
-		const maxL = (this.cfg.num_hidden_layers ?? 28) - 1;
-		const clamped = Math.max(0, Math.min(maxL, Math.round(nextLayer)));
-		if (clamped === this.layer && this.layerTensors) return;
-		this.layer = clamped;
+		const total = this.cfg.num_hidden_layers ?? 28;
+		const wrapped = ((Math.round(nextLayer) % total) + total) % total;
+		if (wrapped === this.layer && this.layerTensors) return;
+		this.layer = wrapped;
+		this.bumpLayout();
 		if (!this.manifest) return;
 
 		const lreq = ++this.layerReqCounter;
 		this.layerLoading = true;
 		try {
 			const [lay, wts] = await Promise.all([
-				loadLayerTensors(this.modelId, this.manifest, clamped),
-				loadWeightsForLayer(this.modelId, clamped)
+				loadLayerTensors(this.modelId, this.manifest, wrapped),
+				loadWeightsForLayer(this.modelId, wrapped)
 			]);
 			if (lreq === this.layerReqCounter) {
 				this.layerTensors = lay;
 				this.weightsMeta = wts.meta;
 				this.weightsGlobal = wts.globalTensors;
 				this.weightsLayer = wts.layerTensors;
+				this.bumpLayout();
 			}
 		} finally {
 			if (lreq === this.layerReqCounter) {
@@ -253,7 +294,9 @@ class AppStore {
 	}
 
 	setHead(h: number) {
-		this.head = Math.max(0, Math.min(this.cfg.num_attention_heads - 1, h));
+		const total = this.cfg.num_attention_heads;
+		this.head = ((h % total) + total) % total;
+		this.bumpLayout();
 	}
 
 	setKvGroup(kv: number) {
@@ -264,10 +307,12 @@ class AppStore {
 	stepDecode(delta = 1) {
 		const maxSteps = Math.max(0, (this.manifest?.decode.steps.length ?? 1) - 1);
 		this.decodeStep = Math.max(0, Math.min(maxSteps, this.decodeStep + delta));
+		this.bumpLayout();
 	}
 
 	resetDecode() {
 		this.decodeStep = 0;
+		this.bumpLayout();
 	}
 }
 

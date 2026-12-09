@@ -2,109 +2,146 @@ import { app } from '#lib/state.svelte';
 
 export interface TourPage {
 	id: string;
-	short: string;
 	title: string;
-	body: string;
-	formula?: string;
-	targetId?: string;
+	content: string;
+	highlightId?: string | null;
 	onEnter?: () => void;
 }
 
 export const TOUR_PAGES: TourPage[] = [
 	{
-		id: 'intro',
-		short: '1. 总览',
-		title: '什么是 Qwen3？现代 Transformer 怎么一步步生成文字？',
-		body: '与原版 Transformer Explainer 展示的 2019 年 GPT-2 (124M) 不同，<strong>Qwen3-0.6B / 1.7B</strong> 代表了 2025 年现代开源大模型的主流标准架构：<strong>Byte-level BPE + RMSNorm + GQA 分组查询注意力 + QK-Norm + RoPE (θ=10⁶) + SwiGLU + 共享词表权重</strong>。它的本质目标依然只有一个：给定上下文，预测下一个最可能出现的 Token。',
-		targetId: 'tour-topbar'
-	},
-	{
-		id: 'prompt-bpe',
-		short: '2. 分词',
-		title: '字节级 BPE 分词（Byte-level BPE）与特殊控制符',
-		body: '输入文本首先被切分为 <strong>151,936</strong> 词表中的子词 ID。常见双字词（如「明月」「地上」「智能」）会被合并成单个 Token，生僻字则退化为 UTF-8 字节组合，永不出现未知词 <code>[UNK]</code>。切换到「Chat 模板」示例还能看到 <code>&lt;|im_start|&gt;</code> 与控制思考模式的 <code>&lt;think&gt;&lt;/think&gt;</code> 特殊 Token。',
-		targetId: 'tour-prompt-bar'
-	},
-	{
-		id: 'embedding',
-		short: '3. 词嵌入',
-		title: '词嵌入查表 — 注意：此处不加位置向量！',
-		body: '每个 Token ID 直接从形状为 <code>[151936, d]</code> 的嵌入矩阵中取出对应的第 ID 行向量（0.6B 为 <strong>1024 维</strong>，1.7B 为 <strong>2048 维</strong>）。<strong>与 GPT-2 的第一个重大区别</strong>：Qwen3 完全取消了绝对位置嵌入相加，位置信息推迟到每个注意力层内部用旋转矩阵注入。',
-		formula: 'x_0[t] = W_{\\text{embed}}[\\text{id}_t] \\in \\mathbb{R}^d',
-		targetId: 'tour-embedding'
-	},
-	{
-		id: 'rmsnorm',
-		short: '4. RMSNorm',
-		title: 'Pre-Norm 残差主干与 RMSNorm 均方根归一化',
-		body: '进入每一层注意力或 MLP 之前，先做 <strong>RMSNorm</strong>（只除以均方根，不减均值、无偏置项 β）。主干残差通路保持纯粹的加法直通，避免 28 层深网络出现梯度消失。点击「① RMSNorm」按钮可查看当前层真实的 γ 缩放向量。',
-		formula: '\\text{RMSNorm}(x) = \\frac{x}{\\sqrt{\\frac{1}{d}\\sum_{i=1}^d x_i^2 + 10^{-6}}} \\odot \\gamma',
-		targetId: 'tour-transformer-block'
-	},
-	{
-		id: 'gqa',
-		short: '5. GQA 分组注意力',
-		title: 'GQA：16 个 Query 头共享 8 个 KV 头（非对称投影）',
-		body: '标准多头注意力（MHA）为每个 Q 头都配备独立的 K、V 头，导致生成时 KV Cache 极度占显存。Qwen3 采用 <strong>2:1 分组查询注意力（GQA）</strong>：投影出 <strong>16 个 Q 头</strong>（共 2048 维——注意在 0.6B 中比残差 1024 维还宽一倍！），但只投影 <strong>8 个 K 头和 8 个 V 头</strong>（共 1024 维），每两个相邻 Q 头（如 Q0 与 Q1）共享同一组 KV0。',
-		targetId: 'tour-gqa-heads'
-	},
-	{
-		id: 'qknorm',
-		short: '6. QK-Norm',
-		title: 'QK-Norm：Qwen3 相比 Qwen2.5 的关键架构升级',
-		body: 'Qwen2.5 在 QKV 投影中保留了 bias，而 <strong>Qwen3 去掉了全部线性层偏置</strong>，改为在每个头的 128 维 Q 和 K 向量上各加一个独立的 <strong>128 维 RMSNorm</strong>（<code>q_norm</code> / <code>k_norm</code>）。这能严格限制点积规模，防止深层注意力分数失控饱和。点击「② QK-Norm」可对比全部 16 个头归一化前后的范数。',
-		formula: '\\tilde{q}_{t,h} = \\text{RMSNorm}_{128}(q_{t,h}), \\quad \\tilde{k}_{t,g} = \\text{RMSNorm}_{128}(k_{t,g})',
-		targetId: 'tour-qknorm-pill'
-	},
-	{
-		id: 'rope',
-		short: '7. RoPE 旋转编码',
-		title: 'RoPE 旋转位置编码（基频 θ = 1,000,000）',
-		body: '把 128 维单头向量配对成 <strong>64 个二维平面</strong> <code>(i, i+64)</code>，在位置 <i>m</i> 处按不同角速度旋转 <code>m·θᵢ</code>。由于两个旋转后向量的点积只取决于它们的<strong>夹角差 (m − n)·θᵢ</strong>，模型天然获得了相对位置感知！基频高达 10⁶，支撑长达 40,960 的上下文窗口。',
-		formula: '\\langle R_m \\tilde{q},\\, R_n \\tilde{k} \\rangle = f(\\tilde{q}, \\tilde{k},\\, m - n)',
-		targetId: 'tour-rope-pill'
-	},
-	{
-		id: 'attn-matrix',
-		short: '8. 因果注意力矩阵',
-		title: '四步看懂注意力矩阵：点积 → ÷√128 → 因果掩码 → Softmax',
-		body: '在注意力矩阵右上角切换 <strong>1. QKᵀ → 2. ÷√128 → 3. +因果掩码 → 4. Softmax</strong> 四个按钮，可以看到原始点积如何缩放、未来位置 (k &gt; q) 如何被置为 −∞，最后每一行变成和为 100% 的概率权重。点击任意单元格可查看 128 维点积的完整计算过程！',
-		formula: 'A_h = \\text{softmax}\\!\\left(\\frac{Q_{\\text{rope},h} K_{\\text{rope},\\lfloor h/2\\rfloor}^\\top}{\\sqrt{128}} + M_{\\text{causal}}\\right)',
-		targetId: 'tour-attn-matrix'
-	},
-	{
-		id: 'swiglu',
-		short: '9. SwiGLU 前馈层',
-		title: 'SwiGLU 门控 MLP：双路乘积特征筛选器',
-		body: '注意力负责在<strong>不同 Token 之间交换上下文信息</strong>；紧随其后的 SwiGLU MLP 则在<strong>每个 Token 自身内部</strong>做 3 倍维度的非线性知识提取（0.6B 为 1024→3072→1024；1.7B 为 2048→6144→2048）。<code>gate</code> 分支经过平滑的 SiLU 激活后与 <code>up</code> 分支逐元素相乘，充当动态门控开关。',
-		formula: '\\text{SwiGLU}(h) = \\big(\\text{SiLU}(h W_{\\text{gate}}^\\top) \\odot (h W_{\\text{up}}^\\top)\\big) W_{\\text{down}}^\\top',
-		targetId: 'tour-swiglu'
-	},
-	{
-		id: 'layers-lens',
-		short: '10. 28层与Logit Lens',
-		title: '28 层残差演化与 Logit Lens「透视镜」',
-		body: '上方层导航栏展示了全部 <strong>0..27 共 28 层</strong>，每个按钮底部的绿色柱高代表最终预测词在该层就已经浮现出的概率（Logit Lens）。试试从 L0 切到 L14 再切到 L27：浅层主要关注局部语法和前一个词，中深层开始在最后一个位置汇聚语义并「锁定」最终答案！',
-		targetId: 'tour-layer-bar',
+		id: 'what-is-qwen3',
+		title: '什么是 Qwen3 Transformer？',
+		content: `<p><strong>Transformer</strong> 是现代大语言模型的核心架构。原版 Transformer Explainer 展示的是 2019 年的 GPT-2（1.24 亿参数），而这里我们完整复刻同样的交互图解方式，带你透视现代主流架构 <strong>Qwen3-0.6B / 1.7B</strong> 的真实权重与逐层激活。</p>`,
+		highlightId: null,
 		onEnter: () => {
-			app.deepDiveTab = 'logit-lens';
+			app.setExpanded(null);
 		}
 	},
 	{
-		id: 'output-sampling',
-		short: '11. 权重共享与采样',
-		title: '共享权重 LM Head 与 Temperature / Top-k / Top-p 采样漏斗',
-		body: '第 27 层输出经过 Final RMSNorm 后，直接乘以词嵌入矩阵的转置 <code>W_embedᵀ</code> 得到 <strong>151,936 个候选词的 Logits</strong>（省去 1.56 亿～3.11 亿独立分类头参数！）。拖动顶栏的 <strong>Temp、Top-k、Top-p</strong> 滑块，右侧漏斗会基于全词表精确重算被保留和被截断剔除的候选词。',
-		targetId: 'tour-output'
+		id: 'how-it-works',
+		title: '大模型是怎么逐词生成的？',
+		content: `<p>它并不是一次性写出整段话，而是每一步只回答一个问题：</p><blockquote>“紧接在当前输入后面，最可能出现的下一个词（Token）是什么？”</blockquote><p>在顶栏切换不同 <strong>Examples</strong>，或点击 <strong>Generate</strong> 把紫色预测词追加入输入，观察整张数据流图的实时变化。</p>`,
+		highlightId: 'tour-generate-btn',
+		onEnter: () => {
+			app.setExpanded(null);
+		}
 	},
 	{
-		id: 'kv-cache-compare',
-		short: '12. KV Cache与规模对比',
-		title: '为什么 0.6B 与 1.7B 的 KV Cache 完全一样大？',
-		body: '向下滚动到深度专题区：切换「<strong>KV Cache 与自回归</strong>」和「<strong>0.6B vs 1.7B 对比</strong>」标签页。你会发现一个精妙的工程设计——Qwen3-1.7B 把残差和 MLP 宽度翻了一倍（1024→2048），但<strong>层数（28）、KV 头数（8）和单头维度（128）完全没变</strong>！因此两者每生成一个 Token 的 KV Cache 都是整整 <strong>112 KB</strong>。',
-		targetId: 'tour-model-switcher',
+		id: 'three-parts',
+		title: '整体架构的三大阶段',
+		content: `<p>从左到右，Qwen3 由三个核心部分组成：</p><div class="numbered-list"><div class="numbered-item"><span class="number-circle">1</span><div><strong>Embedding（词嵌入）</strong>：把文字切分为 Token 并查表变成数字向量。</div></div><div class="numbered-item"><span class="number-circle">2</span><div><strong>Transformer Blocks（×28 层）</strong>：用 GQA 自注意力交换上下文，再用 SwiGLU MLP 提炼特征。</div></div><div class="numbered-item"><span class="number-circle">3</span><div><strong>Probabilities（输出概率）</strong>：预测 151,936 词表中每个候选词的概率。</div></div></div>`,
+		highlightId: 'tour-arch-overview',
 		onEnter: () => {
-			app.deepDiveTab = 'model-compare';
+			app.setExpanded(null);
+		}
+	},
+	{
+		id: 'embedding-intro',
+		title: '点击展开：Embedding 词嵌入',
+		content: `<p>模型不能直接读汉字或英文字母，必须先把文本拆成小单元（Token），再映射为一条长向量（0.6B 为 <strong>1024 维</strong>，1.7B 为 <strong>2048 维</strong>）。</p><p>图中每个小竖条代表一条真实向量——试试点击左上角的 <strong>Embedding 🔍</strong> 展开内部细节！</p>`,
+		highlightId: 'tour-embedding-title',
+		onEnter: () => {
+			app.setExpanded(null);
+		}
+	},
+	{
+		id: 'token-embedding',
+		title: '字节级 BPE 分词与词表查表',
+		content: `<p>Qwen3 拥有 <strong>151,936</strong> 个词表项（是 GPT-2 的 3 倍）。常见词如「明月」「France」直接对应单个 ID；每个 ID 从嵌入矩阵中取出对应的那一行数字向量。</p>`,
+		highlightId: 'tour-token-embed',
+		onEnter: () => {
+			app.setExpanded('embedding');
+		}
+	},
+	{
+		id: 'no-pos-add-rope',
+		title: '与 GPT-2 的第一处代差：此处不加位置向量！',
+		content: `<p>在 GPT-2 中，词嵌入后面会直接加上一个固定的位置向量；而 <strong>Qwen3 在这里加的是 0</strong>！</p><p>现代大模型把位置编码移到了每一层注意力内部，通过旋转向量的角度（<strong>RoPE</strong>）来表达词序。</p>`,
+		highlightId: 'tour-pos-rope',
+		onEnter: () => {
+			app.setExpanded('embedding');
+		}
+	},
+	{
+		id: 'repetitive-blocks',
+		title: '28 层重复堆叠的 Transformer Block',
+		content: `<p>每个 <strong>Transformer Block</strong> 包含两步：<strong>GQA 自注意力</strong>（让不同位置的词互相传递信息）与 <strong>SwiGLU MLP</strong>（对每个词单独做深层非线性加工）。</p><p>Qwen3-0.6B 与 1.7B 都堆叠了整整 <strong>28 层</strong>——点击左上角 <code>‹ ›</code> 可在 28 层真实激活间切换！</p>`,
+		highlightId: 'tour-blocks',
+		onEnter: () => {
+			app.setExpanded(null);
+		}
+	},
+	{
+		id: 'rmsnorm-residual',
+		title: 'RMSNorm 与残差连接（Residual）',
+		content: `<p>把鼠标悬停在输入竖条右侧的小圆点上：<strong>RMSNorm</strong> 只用均方根缩放向量（省去 LayerNorm 减均值的开销）；<strong>Residual +</strong> 则像高架桥一样把输入直接跨过子层相加，保证梯度顺畅穿过 28 层。</p>`,
+		highlightId: 'op-attn-res-start',
+		onEnter: () => {
+			app.setExpanded(null);
+		}
+	},
+	{
+		id: 'gqa-qkv',
+		title: 'GQA 非对称投影：Query、Key、Value',
+		content: `<p>每个输入向量被投影成三组角色：<span class="blue">Query（查询）</span>、<span class="red">Key（键）</span>、<span class="green">Value（值）</span>。</p><p>仔细看竖条的高度比例：Qwen3 采用 <strong>分组查询注意力（GQA）</strong>，<span class="blue">Q</span> 有 <strong>16 个头</strong>（占一半高度），而 <span class="red">K</span> 和 <span class="green">V</span> 只有 <strong>8 个头</strong>（各占 1/4），使生成时的 KV Cache 显存直接减半！点击彩色流带可查看投影矩阵。</p>`,
+		highlightId: 'tour-qkv-col',
+		onEnter: () => {
+			app.setExpanded(null);
+		}
+	},
+	{
+		id: 'multi-head-stack',
+		title: '16 个注意力头与 2:1 共享 KV 组',
+		content: `<p>重叠的白色卡片代表并行运行的 <strong>16 个 Query 注意力头</strong>。点击卡片右下角的 <code>‹ ›</code> 切换不同头：你会看到 <strong>Head 1 和 Head 2 共享同一个 KV 1</strong>，各自关注语法、指代或上下文中的不同模式。</p>`,
+		highlightId: 'tour-head-pager',
+		onEnter: () => {
+			app.setExpanded(null);
+		}
+	},
+	{
+		id: 'qknorm-and-rope',
+		title: 'Qwen3 标志升级：QK-Norm 与 RoPE(θ=10⁶)',
+		content: `<p>在计算点积前，Qwen3 先对每个头的 128 维 Q、K 独立做一次 <strong>QK-Norm</strong>（防止深层注意力分数爆炸），再施加基频高达 <strong>10⁶ 的 RoPE 二维旋转</strong>（使点积仅取决于词间相对距离）。点击卡片左上角的两个小标签即可打开交互圆盘验证！</p>`,
+		highlightId: 'tour-rope-badge',
+		onEnter: () => {
+			app.setExpanded(null);
+		}
+	},
+	{
+		id: 'masked-attention',
+		title: '因果掩码注意力矩阵（点击展开三步曲）',
+		content: `<p>圆点矩阵展示了每个词对前文各个词的关注程度（颜色越深权重越高）。我们已为你自动展开三步曲：<strong>Dot product (Q·Kᵀ) → Scaling · Mask (÷√128 并遮蔽未来词) → Softmax 归一化</strong>。点击任意圆点可查看 128 维点积明细！</p>`,
+		highlightId: 'tour-attn-circle',
+		onEnter: () => {
+			app.setExpanded('attention');
+		}
+	},
+	{
+		id: 'swiglu-mlp',
+		title: 'SwiGLU 门控前馈网络（3× 扩展维度）',
+		content: `<p>注意力汇聚完上下文后，每个词进入 <strong>SwiGLU MLP</strong>：通过 <code>gate</code> 与 <code>up</code> 双分支扩展到 <strong>3 倍宽度</strong>（0.6B 为 3072 维，1.7B 为 6144 维），经 <code>SiLU(gate) ⊙ up</code> 动态门控筛选后再压缩回残差流。点击紫色→靛蓝流带可查看活跃神经元。</p>`,
+		highlightId: 'tour-mlp-title',
+		onEnter: () => {
+			app.setExpanded(null);
+		}
+	},
+	{
+		id: 'probabilities-logits',
+		title: '共享权重输出与概率展开（Probabilities）',
+		content: `<p>穿过全部 28 层后，<strong>最后一个位置的向量</strong>与词嵌入转置矩阵 <code>W_embedᵀ</code> 相乘（0 额外参数！），得出 151,936 个词的原始分数 <strong>Logits</strong>。展开后可清楚看到 <code>Logits → Scaled → Top-k/Top-p → Softmax</code> 的完整数字演化。</p>`,
+		highlightId: 'tour-prob-title',
+		onEnter: () => {
+			app.setExpanded('softmax');
+		}
+	},
+	{
+		id: 'temp-sampling',
+		title: '调节 Temperature 与 Top-k / Top-p 采样',
+		content: `<p>试着拖动右上角的 <strong>Temperature</strong>（越低越确定，越高越发散）以及 <strong>Top-k / Top-p</strong> 滑块：被截断剔除的候选词会被划掉（置为 −∞），剩余候选词重新归一化为最终采样概率。向下滚动页面还可查看 <strong>28 层 Logit Lens、KV Cache 计算器与 0.6B/1.7B 对比长文</strong>！</p>`,
+		highlightId: 'tour-temp-control',
+		onEnter: () => {
+			app.setExpanded('softmax');
 		}
 	}
 ];

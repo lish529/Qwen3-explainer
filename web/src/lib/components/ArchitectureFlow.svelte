@@ -2,190 +2,235 @@
 	import AttentionPanel from '#lib/components/AttentionPanel.svelte';
 	import EmbeddingPanel from '#lib/components/EmbeddingPanel.svelte';
 	import OutputSamplingPanel from '#lib/components/OutputSamplingPanel.svelte';
+	import QkvStep from '#lib/components/QkvStep.svelte';
+	import SankeyOverlay from '#lib/components/SankeyOverlay.svelte';
 	import SwiGLUPanel from '#lib/components/SwiGLUPanel.svelte';
-	import { displayTokenText, fmtPct } from '#lib/format';
+	import VerticalVector from '#lib/components/common/VerticalVector.svelte';
+	import { row2D } from '#lib/math/fp16';
 	import { app } from '#lib/state.svelte';
 
+	let hostEl = $state<HTMLElement | null>(null);
+	let vizHeight = $state<number>(720);
+	let layerMenuOpen = $state<boolean>(false);
+
+	const TITLE_H = 82;
+	const GAP = 7;
+
+	let T = $derived(Math.max(1, app.seqLen));
 	let totalLayers = $derived(app.cfg.num_hidden_layers);
-	let track = $derived(app.manifest?.logit_lens_track);
-	let curTrack = $derived(track?.layers[app.layer]);
+	let remainingBlocks = $derived(totalLayers - app.layer - 1);
+	let finalNormTv = $derived(app.globalTensors?.final_norm);
+
+	// Dynamically scale vector height just like original `+page.svelte` so all T tokens fit in 100vh!
+	let vectorHeight = $derived.by(() => {
+		const avail = Math.max(300, vizHeight - TITLE_H - 60);
+		const totalGaps = GAP * Math.max(0, T - 1);
+		const raw = (avail - totalGaps) / T / 3.25;
+		return Math.round(Math.max(13, Math.min(26, raw)));
+	});
+
+	let headVectorHeight = $derived(Math.max(9, Math.min(14, Math.round(vectorHeight * 0.56))));
+	let headCardHeight = $derived(
+		Math.max(290, T * (headVectorHeight + 4) * 3 + 108)
+	);
+
+	let blockBoxActive = $derived(
+		app.isBlockBoundingActive ||
+			app.tourHighlightId === 'tour-blocks' ||
+			app.tourHighlightId === 'tour-arch-overview'
+	);
 </script>
 
-<div class="mx-auto max-w-[1680px] px-4 pt-3 pb-4">
-	<!-- Layer Navigator Ribbon (28 Transformer Blocks Switcher + Logit Lens Emergence Sparkbar) -->
+<svelte:window onclick={() => (layerMenuOpen = false)} />
+
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+	bind:this={hostEl}
+	bind:clientHeight={vizHeight}
+	onclick={() => {
+		if (app.expandedBlock !== null) app.setExpanded(null);
+	}}
+	style="--vector-height: {vectorHeight}px; --vector-gap: {GAP}px; --head-vector-height: {headVectorHeight}px; --head-card-height: {headCardHeight}px; --title-height: {TITLE_H}px;"
+	class="main-section relative h-full min-h-[580px] w-full min-w-[1260px] overflow-x-auto bg-white pb-6"
+>
+	<!-- Partial White Gradient Dimming Overlays when Embedding, Attention, or Probabilities is Expanded! -->
+	{#if app.expandedBlock === 'embedding'}
+		<div
+			class="pointer-events-none absolute inset-y-0 right-0 z-30 w-[58%] bg-gradient-to-r from-white/0 via-white/80 to-white"
+		></div>
+	{:else if app.expandedBlock === 'attention'}
+		<div
+			class="pointer-events-none absolute inset-y-0 left-0 z-30 w-[18%] bg-gradient-to-l from-white/0 to-white/90"
+		></div>
+		<div
+			class="pointer-events-none absolute inset-y-0 right-0 z-30 w-[26%] bg-gradient-to-r from-white/0 to-white/90"
+		></div>
+	{:else if app.expandedBlock === 'softmax'}
+		<div
+			class="pointer-events-none absolute inset-y-0 left-0 z-30 w-[62%] bg-gradient-to-l from-white/0 via-white/80 to-white"
+		></div>
+	{/if}
+
+	<!-- Continuous SVG Bezier Sankey Ribbons Layer -->
+	<SankeyOverlay {hostEl} />
+
+	<!-- 4-Part Horizontal Transformer Grid: Embedding | [Transformer Block: QKV + Attention + MLP] | Subsequent Blocks | Probabilities -->
 	<div
-		id="tour-layer-bar"
-		class="mb-3 rounded-2xl border border-slate-200/90 bg-white px-4 py-2.5 shadow-xs"
+		class="steps relative grid h-full w-full items-start"
+		style="grid-template-columns: auto 3.5fr 0.45fr auto;"
 	>
-		<div class="flex flex-wrap items-center justify-between gap-3">
-			<div class="flex items-center gap-2.5">
-				<span
-					class="inline-flex h-6 items-center rounded-md bg-indigo-600 px-2 font-mono text-xs font-bold text-white"
+		<!-- 1. Embedding -->
+		<EmbeddingPanel />
+
+		<!-- 2. Active Transformer Block (Block L+1 of 28) -->
+		<div
+			onmouseenter={() => (app.isBlockBoundingActive = true)}
+			onmouseleave={() => (app.isBlockBoundingActive = false)}
+			class="blocks relative h-full px-2"
+		>
+			<!-- Transformer Block Dashed Bounding Box + Block Pager (exact BlockTransition.svelte style!) -->
+			<div
+				class="pointer-events-none absolute top-[32px] right-2 bottom-4 left-3 rounded-xl border-2 border-dashed transition-all duration-300 {blockBoxActive &&
+				app.expandedBlock === null
+					? app.tourHighlightId === 'tour-blocks' || app.tourHighlightId === 'tour-arch-overview'
+						? 'te-box-highlight opacity-100'
+						: 'border-blue-300/90 opacity-90'
+					: 'border-gray-200 opacity-0'}"
+			></div>
+
+			<!-- Block Title & < > Switcher sitting cleanly above the step titles -->
+			<div
+				id="tour-block-pager"
+				class="absolute top-1.5 left-4 z-30 flex items-center gap-1.5 rounded bg-white/90 px-1.5 py-0.5 text-xs select-none {app.tourHighlightId ===
+				'tour-blocks'
+					? 'te-highlight te-pointer-left'
+					: ''}"
+			>
+				<button
+					type="button"
+					onclick={(e) => {
+						e.stopPropagation();
+						layerMenuOpen = !layerMenuOpen;
+					}}
+					class="font-medium transition {blockBoxActive
+						? 'text-blue-600'
+						: 'text-gray-400 hover:text-gray-700'}"
+					title="点击快速跳转到 1..28 任意层"
 				>
-					Block L{app.layer} / {totalLayers - 1}
-				</span>
-				<span class="text-xs font-semibold text-slate-800">
-					28 层解码器堆叠（点击任意层立即切换下方全部真实中间张量）
-				</span>
-				<div class="hidden items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[10.5px] font-semibold text-slate-600 md:flex">
-					{#each [
-						{ id: 'tour-embedding', label: '① 词嵌入' },
-						{ id: 'tour-attention', label: '② GQA注意力' },
-						{ id: 'tour-swiglu', label: '③ SwiGLU' },
-						{ id: 'tour-output', label: '④ 采样漏斗' }
-					] as nav (nav.id)}
-						<button
-							type="button"
-							onclick={() =>
-								document
-									.getElementById(nav.id)
-									?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })}
-							class="rounded-md px-2 py-0.5 transition hover:bg-white hover:text-indigo-700"
-						>
-							{nav.label}
-						</button>
-					{/each}
-				</div>
+					Transformer Block {app.layer + 1} of {totalLayers}
+				</button>
+				<button
+					type="button"
+					onclick={(e) => {
+						e.stopPropagation();
+						app.setLayer(app.layer - 1);
+					}}
+					aria-label="Previous block"
+					class="rounded border border-gray-300 bg-white px-1.5 py-0.5 text-gray-500 shadow-2xs hover:border-blue-400 hover:text-blue-600"
+				>
+					‹
+				</button>
+				<button
+					type="button"
+					onclick={(e) => {
+						e.stopPropagation();
+						app.setLayer(app.layer + 1);
+					}}
+					aria-label="Next block"
+					class="rounded border border-gray-300 bg-white px-1.5 py-0.5 text-gray-500 shadow-2xs hover:border-blue-400 hover:text-blue-600"
+				>
+					›
+				</button>
 				{#if app.layerLoading}
-					<span class="animate-pulse font-mono text-[11px] text-indigo-600">加载层张量中…</span>
+					<span class="font-mono text-[10px] text-blue-500">loading…</span>
+				{/if}
+
+				<!-- Quick 28-Layer Popover Menu when clicking "Transformer Block X of 28" -->
+				{#if layerMenuOpen}
+					<div
+						onclick={(e) => e.stopPropagation()}
+						class="absolute top-full left-0 z-50 mt-1.5 w-64 rounded-xl border border-gray-200 bg-white p-2.5 shadow-xl"
+					>
+						<div class="mb-1.5 text-[11px] font-semibold text-gray-600">
+							快速切换至第 1–{totalLayers} 层（底部绿条为 Logit Lens 概率）
+						</div>
+						<div class="grid grid-cols-7 gap-1">
+							{#each Array.from({ length: totalLayers }, (_, l) => l) as l (l)}
+								{@const lp = app.manifest?.logit_lens_track?.layers[l]?.p ?? 0}
+								<button
+									type="button"
+									onclick={() => {
+										layerMenuOpen = false;
+										app.setLayer(l);
+									}}
+									class="relative overflow-hidden rounded border py-1 font-mono text-[10px] font-semibold {l ===
+									app.layer
+										? 'border-blue-600 bg-blue-600 text-white'
+										: 'border-gray-200 bg-gray-50 text-gray-700 hover:border-blue-400'}"
+								>
+									{#if l !== app.layer}
+										<span
+											style="height: {Math.round(lp * 100)}%;"
+											class="pointer-events-none absolute inset-x-0 bottom-0 bg-emerald-400/30"
+										></span>
+									{/if}
+									<span class="relative z-10">{l + 1}</span>
+								</button>
+							{/each}
+						</div>
+					</div>
 				{/if}
 			</div>
 
-			{#if track && curTrack}
-				<button
-					type="button"
-					onclick={() => {
-						app.deepDiveTab = 'logit-lens';
-						document.getElementById('deep-dive-section')?.scrollIntoView({ behavior: 'smooth' });
-					}}
-					class="flex items-center gap-2 rounded-lg border border-indigo-100 bg-indigo-50/70 px-2.5 py-1 text-[11px] text-indigo-900 transition hover:bg-indigo-100"
-					title="点击跳转到下方 Logit Lens 28 层预测演化热力图"
-				>
-					<span>
-						Logit Lens 追踪最终答案
-						<strong class="font-mono">「{displayTokenText(track.token.text)}」</strong>:
-					</span>
-					<span class="font-mono font-bold text-indigo-700">
-						L{app.layer} 概率 {fmtPct(curTrack.p, 1)} (排名 #{curTrack.rank + 1})
-					</span>
-					<span class="text-[10px] text-indigo-600">热力图 ↓</span>
-				</button>
-			{/if}
-		</div>
-
-		<!-- 28-Layer Interactive Pill Bar with Logit Lens Probability Height Bars -->
-		<div class="mt-2 grid grid-cols-14 gap-1 sm:grid-cols-28">
-			{#each Array.from({ length: totalLayers }, (_, l) => l) as l (l)}
-				{@const isCur = l === app.layer}
-				{@const lp = track?.layers[l]?.p ?? 0}
-				<button
-					type="button"
-					onclick={() => app.setLayer(l)}
-					class="group relative flex h-9 flex-col items-center justify-end overflow-hidden rounded-lg border transition-all {isCur
-						? 'border-indigo-600 bg-indigo-600 text-white shadow-xs ring-2 ring-indigo-400/35'
-						: 'border-slate-200 bg-slate-50 text-slate-600 hover:border-indigo-400 hover:bg-white'}"
-					title="切换到第 {l} 层（最终预测词在该层的 Logit Lens 概率: {fmtPct(lp, 1)}）"
-				>
-					{#if !isCur}
-						<div
-							class="pointer-events-none absolute inset-x-0 bottom-0 bg-emerald-400/25 transition-all"
-							style="height: {Math.round(lp * 100)}%;"
-						></div>
-					{/if}
-					<span class="relative z-10 pb-1 font-mono text-[10px] font-bold tabular-nums">
-						{l}
-					</span>
-				</button>
-			{/each}
-		</div>
-	</div>
-
-	<!-- Horizontal Sankey Architecture Canvas: Embedding -> [Transformer Block L: Attention + SwiGLU] -> Output & Sampling -->
-	<div class="thin-scroll overflow-x-auto pb-2">
-		<div class="flex min-w-[1440px] items-stretch gap-3">
-			<!-- 1. Tokenization & Embedding -->
-			<EmbeddingPanel />
-
-			<!-- Connector Arrow 1: x_0 / x_{L-1} -->
-			<div class="flex w-7 shrink-0 flex-col items-center justify-center text-slate-400">
-				<div class="writing-vertical font-mono text-[9px] text-slate-400">
-					{app.layer === 0 ? 'x₀' : `x_${app.layer}`}
-				</div>
-				<svg viewBox="0 0 28 48" class="h-12 w-7">
-					<path
-						d="M 2 24 C 12 24, 14 24, 23 24"
-						stroke="#6366f1"
-						stroke-width="2.2"
-						fill="none"
-					/>
-					<polygon points="21,19 27,24 21,29" fill="#6366f1" />
-				</svg>
-			</div>
-
-			<!-- 2 & 3. Expanded Active Transformer Block (Bounding Container, just like Transformer Explainer) -->
+			<!-- 3 Internal Columns of the Transformer Block: QKV (0.55fr) | Attention (1.85fr) | MLP (1.05fr) -->
 			<div
-				id="tour-transformer-block"
-				class="flex flex-1 flex-col rounded-3xl border-2 border-indigo-300/80 bg-indigo-50/20 p-3 shadow-xs"
+				class="grid h-full w-full items-start gap-2"
+				style="grid-template-columns: 0.55fr 1.85fr 1.05fr;"
 			>
-				<div class="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
-					<div class="flex items-center gap-2">
-						<span class="text-xs font-extrabold tracking-tight text-indigo-950">
-							Transformer 解码器层 · Layer {app.layer}
-						</span>
-						<span
-							class="rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600 shadow-2xs"
-						>
-							Pre-Norm 架构：x_out = x + Attn(RMSNorm(x)) + SwiGLU(RMSNorm(x_mid))
-						</span>
-					</div>
-					<div class="flex items-center gap-1 font-mono text-[10px] text-slate-500">
-						<span>单层参数:</span>
-						<strong class="text-indigo-800">
-							{app.modelMeta
-								? `${(app.modelMeta.params.layer_total / 1e6).toFixed(2)}M`
-								: ''}
-						</strong>
-						<span>× 28 层</span>
-					</div>
-				</div>
-
-				<div class="flex flex-1 items-stretch gap-3">
-					<div class="min-w-0 flex-1">
-						<AttentionPanel />
-					</div>
-
-					<!-- Intra-block Connector: resid_mid -->
-					<div class="flex w-6 shrink-0 flex-col items-center justify-center">
-						<span class="font-mono text-[9px] text-indigo-600">x_mid</span>
-						<svg viewBox="0 0 24 40" class="h-10 w-6">
-							<path d="M 1 20 L 19 20" stroke="#0d9488" stroke-width="2.2" fill="none" />
-							<polygon points="17,15 23,20 17,25" fill="#0d9488" />
-						</svg>
-					</div>
-
-					<SwiGLUPanel />
-				</div>
+				<QkvStep />
+				<AttentionPanel />
+				<SwiGLUPanel />
 			</div>
-
-			<!-- Connector Arrow 2: x_out -> Layer 27 -> Final Norm -->
-			<div class="flex w-9 shrink-0 flex-col items-center justify-center text-center">
-				<span class="font-mono text-[9px] font-semibold text-slate-500">
-					{app.layer < totalLayers - 1 ? `×${totalLayers - 1 - app.layer}层` : 'L27'}
-				</span>
-				<svg viewBox="0 0 32 48" class="h-12 w-8">
-					<path
-						d="M 2 24 L 26 24"
-						stroke="#10b981"
-						stroke-width="2.2"
-						stroke-dasharray={app.layer < totalLayers - 1 ? '3 2' : 'none'}
-						fill="none"
-					/>
-					<polygon points="24,19 30,24 24,29" fill="#10b981" />
-				</svg>
-			</div>
-
-			<!-- 4. Final RMSNorm, Tied LM Head & Probability / Sampling Funnel -->
-			<OutputSamplingPanel />
 		</div>
+
+		<!-- 3. Subsequent Blocks ("27 more identical Transformer Blocks ↓" + Final Residual Vector Column) -->
+		<div
+			onmouseenter={() => (app.isBlockBoundingActive = true)}
+			onmouseleave={() => (app.isBlockBoundingActive = false)}
+			class="step relative grid h-full grid-rows-[var(--title-height)_1fr] justify-center px-3 select-none"
+		>
+			<div class="pb-7"></div>
+			<div class="relative flex h-fit flex-col items-center">
+				{#if remainingBlocks > 0}
+					<div
+						class="pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 -translate-y-full text-left text-xs leading-tight whitespace-nowrap transition {blockBoxActive
+							? 'text-blue-500'
+							: 'text-gray-400'} {app.expandedBlock !== null ? 'opacity-20' : 'opacity-100'}"
+					>
+						<div>
+							<strong class="font-semibold">{remainingBlocks}</strong> more identical
+						</div>
+						<div class="font-semibold">Transformer Blocks</div>
+						<div class="mt-0.5 text-gray-300">↓</div>
+					</div>
+				{/if}
+
+				<div class="flex flex-col gap-[var(--vector-gap)]">
+					{#each app.promptTokens as _, idx (idx)}
+						<VerticalVector
+							sankeyId="blocks-final"
+							vec={row2D(finalNormTv, idx)}
+							scheme="blue"
+							bgClass="bg-blue-200"
+							dimLabel="final_norm[{idx}] · vector({app.cfg.hidden_size})"
+						/>
+					{/each}
+				</div>
+			</div>
+		</div>
+
+		<!-- 4. Output Probabilities & Expandable Logit/Temperature/Top-k/Top-p Table -->
+		<OutputSamplingPanel />
 	</div>
 </div>

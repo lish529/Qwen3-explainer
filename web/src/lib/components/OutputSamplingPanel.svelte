@@ -1,173 +1,266 @@
 <script lang="ts">
-	import VectorStrip from '#lib/components/common/VectorStrip.svelte';
-	import { displayTokenText, fmtFloat, fmtInt, fmtPct } from '#lib/format';
-	import { row2D } from '#lib/math/fp16';
+	import Katex from '#lib/components/common/Katex.svelte';
+	import { displayTokenText, fmtFloat, fmtPct } from '#lib/format';
 	import { app } from '#lib/state.svelte';
 
-	let finalNormTv = $derived(app.globalTensors?.final_norm);
-	let visibleItems = $derived(app.sampling.items.slice(0, 14));
-	let topItem = $derived(app.sampling.items[0]);
+	let isHovered = $state(false);
+	let isExpanded = $derived(app.expandedBlock === 'softmax');
+
+	// Show top 10 candidate next tokens so the column aligns cleanly inside 100vh!
+	let items = $derived(app.sampling.items.slice(0, 10));
+	let maxProb = $derived(Math.max(0.05, ...items.map((d) => d.finalProb)));
+	let hovItem = $derived(
+		app.hoveredProbIdx !== null ? (items[app.hoveredProbIdx] ?? items[0]) : items[0]
+	);
+
+	let cutoffIdx = $derived.by(() => {
+		let lastKept = 0;
+		items.forEach((it, idx) => {
+			if (it.kept) lastKept = idx;
+		});
+		return lastKept;
+	});
 </script>
 
-<section
-	id="tour-output"
-	class="flex w-[360px] shrink-0 flex-col rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-xs"
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+	id="tour-probabilities"
+	onclick={(e) => {
+		e.stopPropagation();
+		if (!isExpanded) app.setExpanded('softmax');
+	}}
+	class="step relative grid h-full grid-rows-[var(--title-height)_1fr] pr-6 select-none {isExpanded
+		? 'z-40'
+		: 'z-20'}"
 >
-	<!-- Header -->
-	<div class="mb-2 flex items-start justify-between gap-2">
-		<div>
-			<div class="flex items-center gap-1.5">
-				<span
-					class="inline-flex h-5 w-5 items-center justify-center rounded-md bg-emerald-100 font-mono text-[11px] font-bold text-emerald-800"
-				>
-					4
-				</span>
-				<h2 class="text-sm font-bold text-slate-900">输出投影与采样漏斗</h2>
-			</div>
-			<p class="mt-0.5 text-[11px] text-slate-500">
-				Final RMSNorm → 共享权重 LM Head → {fmtInt(app.cfg.vocab_size)} 维概率
-			</p>
-		</div>
-
+	<!-- Step Title: Probabilities [Zoom Icon] -->
+	<div class="flex flex-col justify-end pb-3.5">
 		<button
+			id="tour-prob-title"
 			type="button"
-			onclick={() => (app.popover = { type: 'rmsnorm', target: 'final' })}
-			class="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+			onmouseenter={() => (isHovered = true)}
+			onmouseleave={() => (isHovered = false)}
+			onclick={(e) => {
+				e.stopPropagation();
+				app.toggleExpand('softmax');
+			}}
+			class="relative inline-flex w-max items-center gap-1.5 text-sm font-medium whitespace-nowrap transition {isExpanded
+				? 'text-gray-800'
+				: 'text-gray-400 hover:text-gray-600'} {app.tourHighlightId === 'tour-prob-title'
+				? 'te-highlight te-pointer-left px-1'
+				: ''}"
 		>
-			Final Norm
+			<span>Probabilities</span>
+			<svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+				{#if isExpanded}
+					<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M8 11h6M19 11a8 8 0 11-16 0 8 8 0 0116 0z" />
+				{:else}
+					<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M11 8v6m-3-3h6m5 0a8 8 0 11-16 0 8 8 0 0116 0z" />
+				{/if}
+			</svg>
 		</button>
 	</div>
 
-	<!-- Tied Weights Explanation Pill -->
-	<button
-		type="button"
-		onclick={() => (app.popover = { type: 'weight', matrix: 'embed' })}
-		class="mb-2.5 flex items-center justify-between rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-2.5 py-1.5 text-left text-[11px] text-emerald-950 transition hover:bg-emerald-100/60"
-	>
-		<div>
-			<div class="font-semibold">
-				权重共享 (<code class="font-mono">tie_word_embeddings = true</code>)
-			</div>
-			<div class="text-[10px] text-emerald-800">
-				<code class="font-mono">logits = final_norm · W_embedᵀ</code>（0 额外参数，省下
-				{app.cfg.hidden_size === 1024 ? '155.6M' : '311.2M'} 参数！）
-			</div>
-		</div>
-		{#if finalNormTv}
-			<VectorStrip vec={row2D(finalNormTv, app.seqLen - 1)} width={56} height={18} label="final_norm" />
-		{/if}
-	</button>
+	<!-- Content Row -->
+	<div class="relative flex h-fit items-start">
+		<!-- Hover / Tour Dashed Bounding Box -->
+		<div
+			class="pointer-events-none absolute -top-2 -left-3 h-[calc(100%+16px)] w-[calc(100%+16px)] rounded-lg border-2 border-dashed transition-opacity {isHovered &&
+			!isExpanded
+				? 'border-gray-300 opacity-85'
+				: app.tourHighlightId === 'tour-arch-overview'
+					? 'te-box-highlight opacity-100'
+					: 'border-gray-300 opacity-0'}"
+		></div>
 
-	<!-- Funnel Stats Strip -->
-	<div
-		class="mb-2 grid grid-cols-3 gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-center"
-	>
-		<div>
-			<div class="text-[9.5px] text-slate-500">入围候选词</div>
-			<div class="font-mono text-xs font-bold text-indigo-700">
-				{app.sampling.keptCount}
-				<span class="text-[10px] font-normal text-slate-400">/ {fmtInt(app.cfg.vocab_size)}</span>
-			</div>
-		</div>
-		<div>
-			<div class="text-[9.5px] text-slate-500">截断前累计质量</div>
-			<div class="font-mono text-xs font-bold text-slate-800">
-				{fmtPct(app.sampling.keptMassBeforeRenorm, 1)}
-			</div>
-		</div>
-		<div>
-			<div class="text-[9.5px] text-slate-500">采样熵 H</div>
-			<div class="font-mono text-xs font-bold text-emerald-700">
-				{fmtFloat(app.sampling.entropyBits, 2)} bit
-			</div>
-		</div>
-	</div>
-
-	<!-- Column Header -->
-	<div
-		class="mb-1 grid grid-cols-[66px_44px_1fr_50px] items-center gap-1.5 px-1 text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase"
-	>
-		<span>候选 Token</span>
-		<span class="text-right">Logit</span>
-		<span>重归一化采样概率 (T={fmtFloat(app.temperature, 2)})</span>
-		<span class="text-right">P(w)</span>
-	</div>
-
-	<!-- Candidate Probability Bars -->
-	<div class="flex flex-col gap-1">
-		{#each visibleItems as item (item.id)}
-			{@const barW = Math.max(1.5, item.finalProb * 100)}
-			{@const tempW = Math.max(1, item.tempProb * 100)}
+		<!-- Floating Interactive Softmax Equation Card when Expanded (exact original SoftmaxPopover!) -->
+		{#if isExpanded && hovItem}
 			<div
-				class="grid grid-cols-[66px_44px_1fr_50px] items-center gap-1.5 rounded-lg px-1.5 py-1 transition {item.kept
-					? item.rank === 1
-						? 'bg-emerald-50/70 ring-1 ring-emerald-300/70'
-						: 'bg-slate-50/80 hover:bg-indigo-50/50'
-					: 'bg-slate-50/30 opacity-50'}"
-				title="token_id={item.id} · 原始 logit={fmtFloat(item.rawLogit, 3)} · 温度后全词表概率={fmtPct(item.tempProb, 2)} · 累计概率={fmtPct(item.cumTempProb, 2)}"
+				onclick={(e) => e.stopPropagation()}
+				class="absolute top-0 right-[calc(100%+28px)] z-50 w-72 rounded-xl border border-gray-200 bg-white p-3.5 shadow-xl"
 			>
-				<div class="flex min-w-0 items-center gap-1">
-					<span class="font-mono text-[9px] text-slate-400">{item.rank}.</span>
-					<span
-						class="truncate rounded px-1 py-0.5 font-mono text-[11px] font-semibold {item.kept
-							? item.rank === 1
-								? 'bg-emerald-600 text-white'
-								: 'bg-white text-slate-800 shadow-2xs'
-							: 'bg-slate-100 text-slate-400 line-through'}"
-					>
-						{displayTokenText(item.text)}
+				<div class="mb-1.5 flex items-center justify-between text-xs font-semibold text-gray-800">
+					<span>Softmax &amp; 核采样归一化</span>
+					<span class="font-mono text-[11px] text-purple-600">
+						「{displayTokenText(hovItem.text)}」
 					</span>
 				</div>
+				<div class="rounded-lg bg-gray-50 p-2 text-center">
+					<Katex
+						math={`P(\\text{id}=${hovItem.id}) = \\frac{e^{${fmtFloat(hovItem.rawLogit, 2)} / ${fmtFloat(app.temperature, 1)}}}{\\sum_{j \\in S} e^{z_j / T}} = ${(hovItem.finalProb * 100).toFixed(2)}\\%`}
+						class="text-xs"
+					/>
+				</div>
+				<p class="mt-2 text-[11px] leading-relaxed text-gray-500">
+					Qwen3 启用 <code class="font-mono">tie_word_embeddings</code>：输出 Logits 直接由最终层向量乘以词嵌入转置
+					<code class="font-mono">W_embedᵀ</code> 得到（151,936 词表精确归一化）。
+				</p>
+			</div>
+		{/if}
 
-				<span class="text-right font-mono text-[10px] text-slate-500 tabular-nums">
-					{fmtFloat(item.rawLogit, 1)}
-				</span>
+		<!-- Sankey Target Anchor Line (invisible 0-width full-height anchor for the blue-gray cone) -->
+		<div data-sankey="prob-vocab-anchor" class="w-0 self-stretch"></div>
 
-				<div class="relative h-4 overflow-hidden rounded bg-slate-200/70">
-					{#if item.kept}
+		<!-- Token Labels Column -->
+		<div class="relative flex w-16 shrink-0 flex-col gap-2 pr-2">
+			{#if isExpanded}
+				<div
+					class="absolute -top-2 right-2 -translate-y-full text-xs text-gray-400"
+				>
+					Tokens
+				</div>
+			{/if}
+			{#each items as it, idx (it.id)}
+				{@const isPred = idx === 0}
+				{@const isHov = app.hoveredProbIdx === idx}
+				<div
+					onmouseenter={() => (app.hoveredProbIdx = idx)}
+					onmouseleave={() => (app.hoveredProbIdx = null)}
+					title="Token ID: {it.id}"
+					class="flex h-[22px] items-center justify-end truncate text-[13px] transition {isHov
+						? 'font-semibold text-purple-600'
+						: isPred
+							? 'font-semibold text-purple-700'
+							: it.kept
+								? 'text-gray-600'
+								: 'text-gray-300'}"
+				>
+					{displayTokenText(it.text)}
+				</div>
+			{/each}
+		</div>
+
+		<!-- Expanded Numerical Funnel Columns: Logits -> Scaled Logits -> Top-k / Top-p -->
+		{#if isExpanded}
+			<div onclick={(e) => e.stopPropagation()} class="mr-2 flex items-start gap-2">
+				<!-- 1. Raw Logits Column -->
+				<div class="relative flex w-16 flex-col gap-2 border-x border-gray-200 bg-gray-50 px-1">
+					<button
+						type="button"
+						onclick={() => (app.popover = { type: 'weight', matrix: 'embed' })}
+						class="absolute -top-2 left-1/2 flex -translate-x-1/2 -translate-y-full items-center gap-0.5 rounded border border-gray-300 bg-white px-1.5 py-0.5 text-[11px] text-gray-600 shadow-2xs hover:border-purple-400 hover:text-purple-700"
+						title="点击查看共享权重 LM Head (W_embedᵀ)"
+					>
+						<span>Logits</span>
+						<span class="text-[10px]">👁</span>
+					</button>
+					{#each items as it, idx (it.id)}
 						<div
-							class="h-full rounded transition-all duration-200 {item.rank === 1
-								? 'bg-gradient-to-r from-emerald-500 to-teal-500'
-								: 'bg-gradient-to-r from-indigo-500 to-violet-500'}"
-							style="width: {Math.min(100, barW)}%;"
-						></div>
-					{:else}
-						<div
-							class="h-full rounded bg-slate-400/50"
-							style="width: {Math.min(100, tempW)}%;"
-						></div>
-						<span class="absolute inset-y-0 right-1 flex items-center text-[8.5px] font-medium text-slate-600">
-							{!item.keptByTopK ? `>Top-${app.topK}` : `累计>${fmtFloat(app.topP, 2)}`}
-						</span>
-					{/if}
+							onmouseenter={() => (app.hoveredProbIdx = idx)}
+							onmouseleave={() => (app.hoveredProbIdx = null)}
+							class="flex h-[22px] items-center justify-center font-mono text-xs {idx === 0
+								? 'font-semibold text-purple-700'
+								: 'text-gray-500'}"
+						>
+							{it.rawLogit.toFixed(2)}
+						</div>
+					{/each}
 				</div>
 
-				<span
-					class="text-right font-mono text-[10.5px] font-semibold tabular-nums {item.kept
-						? item.rank === 1
-							? 'text-emerald-700'
-							: 'text-indigo-700'
-						: 'text-slate-400'}"
+				<!-- 2. Scaled Logits (z / T) Column -->
+				<div
+					class="relative flex w-16 flex-col gap-2 border-x border-gray-200 bg-gray-50 px-1 {app.tourHighlightId ===
+					'tour-temp-control'
+						? 'te-highlight'
+						: ''}"
 				>
-					{item.kept ? fmtPct(item.finalProb, 1) : fmtPct(item.tempProb, 1)}
-				</span>
-			</div>
-		{/each}
-	</div>
+					<div
+						class="absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full text-[11px] whitespace-nowrap text-gray-400"
+					>
+						Scaled
+					</div>
+					{#each items as it, idx (it.id)}
+						<div
+							onmouseenter={() => (app.hoveredProbIdx = idx)}
+							onmouseleave={() => (app.hoveredProbIdx = null)}
+							title="{it.rawLogit.toFixed(2)} / {app.temperature.toFixed(1)}"
+							class="flex h-[22px] items-center justify-center font-mono text-xs {idx === 0
+								? 'font-semibold text-purple-700'
+								: 'text-gray-500'}"
+						>
+							{it.scaledLogit.toFixed(2)}
+						</div>
+					{/each}
+				</div>
 
-	{#if topItem}
-		<div
-			class="mt-auto pt-2.5 text-[10.5px] text-slate-500"
-		>
-			<div class="rounded-lg bg-slate-100/80 px-2.5 py-1.5">
-				当前第 <strong>{app.decodeStep + 1}</strong> 步最高概率输出：
-				<code class="rounded bg-emerald-600 px-1.5 py-0.5 font-mono font-bold text-white">
-					{displayTokenText(topItem.text)}
-				</code>
-				（{fmtPct(topItem.finalProb, 1)}，{app.sampling.usedFullVocab
-					? `基于完整 ${fmtInt(app.sampling.vocabSize)} 词表精确归一化`
-					: '基于候选集归一化'}）
+				<!-- 3. Top-k or Top-p Filter Column -->
+				<div
+					class="relative flex w-20 flex-col gap-2 border-x border-gray-200 bg-gray-50 px-1 {app.tourHighlightId ===
+					'tour-sampling-control'
+						? 'te-highlight'
+						: ''}"
+				>
+					<div
+						class="absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full text-[11px] whitespace-nowrap text-gray-400"
+					>
+						{app.samplingMode === 'top-k' ? 'Top-k' : 'Top-p'}
+					</div>
+					{#each items as it, idx (it.id)}
+						<div
+							onmouseenter={() => (app.hoveredProbIdx = idx)}
+							onmouseleave={() => (app.hoveredProbIdx = null)}
+							class="relative flex h-[22px] items-center justify-center rounded-xs font-mono text-xs {it.kept
+								? 'bg-purple-100/80 font-medium text-purple-900'
+								: 'text-gray-300 line-through'}"
+						>
+							{#if app.samplingMode === 'top-k'}
+								{#if it.kept}
+									{it.scaledLogit.toFixed(2)}
+								{:else}
+									<span>−∞</span>
+								{/if}
+							{:else}
+								{it.tempProb.toFixed(2)}
+							{/if}
+							{#if idx === cutoffIdx}
+								<div
+									class="pointer-events-none absolute right-0 -bottom-1 left-0 h-[1.5px] bg-purple-500"
+								></div>
+							{/if}
+						</div>
+					{/each}
+				</div>
 			</div>
+		{/if}
+
+		<!-- Horizontal Slim D3-Style Probability Bars (exact original look!) -->
+		<div class="relative flex w-36 flex-col gap-2">
+			{#if isExpanded}
+				<div class="absolute -top-2 left-0 -translate-y-full text-[11px] text-gray-400">
+					Softmax
+				</div>
+			{/if}
+			{#each items as it, idx (it.id)}
+				{@const isPred = idx === 0}
+				{@const isHov = app.hoveredProbIdx === idx}
+				{@const barPct = it.kept ? (it.finalProb / maxProb) * 68 : 0}
+				<div
+					onmouseenter={() => (app.hoveredProbIdx = idx)}
+					onmouseleave={() => (app.hoveredProbIdx = null)}
+					class="flex h-[22px] items-center gap-1.5"
+				>
+					<div
+						style="width: {Math.max(it.kept ? 2 : 0, barPct)}%;"
+						class="h-[5px] shrink-0 rounded-xs transition-all duration-300 {isHov
+							? 'bg-purple-400'
+							: isPred
+								? 'bg-purple-600'
+								: 'bg-gray-300'}"
+					></div>
+					<span
+						class="text-xs tracking-tight tabular-nums transition {isHov
+							? 'font-medium text-purple-500'
+							: isPred
+								? 'font-semibold text-purple-700'
+								: it.kept
+									? 'text-gray-400'
+									: 'text-gray-300'}"
+					>
+						{it.finalProb === 0 ? '0%' : fmtPct(it.finalProb, 1)}
+					</span>
+				</div>
+			{/each}
 		</div>
-	{/if}
-</section>
+	</div>
+</div>

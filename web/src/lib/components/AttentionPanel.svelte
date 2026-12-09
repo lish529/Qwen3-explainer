@@ -1,565 +1,418 @@
 <script lang="ts">
-	import Katex from '#lib/components/common/Katex.svelte';
-	import VectorStrip from '#lib/components/common/VectorStrip.svelte';
-	import { displayTokenText, fmtFloat, fmtParams, fmtPct } from '#lib/format';
-	import { row2D, sliceHeadMatrix, sliceTHd, vecL2Norm } from '#lib/math/fp16';
+	import CircleMatrix from '#lib/components/common/CircleMatrix.svelte';
+	import VerticalVector from '#lib/components/common/VerticalVector.svelte';
+	import { displayTokenText } from '#lib/format';
+	import { sliceHeadMatrix, sliceTHd } from '#lib/math/fp16';
 	import { app } from '#lib/state.svelte';
-	import type { AttentionStage } from '#lib/types';
 
+	let isHovered = $state(false);
+	let isExpanded = $derived(app.expandedBlock === 'attention');
 	let lt = $derived(app.layerTensors);
 	let T = $derived(app.seqLen);
-	let d = $derived(app.cfg.hidden_size);
 	let hd = $derived(app.cfg.head_dim);
 	let nH = $derived(app.cfg.num_attention_heads);
 	let nKV = $derived(app.cfg.num_key_value_heads);
-	let sqrtHd = $derived(Math.sqrt(hd));
 
-	let scoresMat = $derived(sliceHeadMatrix(lt?.scores, app.head));
-	let probsMat = $derived(sliceHeadMatrix(lt?.probs, app.head));
+	let scoresMat = $derived(sliceHeadMatrix(lt?.scores, app.head).mat);
+	let probsMat = $derived(sliceHeadMatrix(lt?.probs, app.head).mat);
 
-	let activeQRow = $derived(app.hoveredQueryIdx ?? app.tokenIdx);
+	// Unscaled Q_rope · K_rope^T = scores * sqrt(128)
+	let rawQkMat = $derived.by(() => {
+		const out = new Float32Array(scoresMat.length);
+		const s = Math.sqrt(hd);
+		for (let i = 0; i < scoresMat.length; i++) out[i] = scoresMat[i] * s;
+		return out;
+	});
 
-	// Selected token's Q and K norms before & after QK-Norm
-	let qRawNorm = $derived(vecL2Norm(sliceTHd(lt?.q, app.tokenIdx, app.head)));
-	let qNormedNorm = $derived(vecL2Norm(sliceTHd(lt?.q_normed, app.tokenIdx, app.head)));
-	let kRawNorm = $derived(vecL2Norm(sliceTHd(lt?.k, app.tokenIdx, app.kvHead)));
-	let kNormedNorm = $derived(vecL2Norm(sliceTHd(lt?.k_normed, app.tokenIdx, app.kvHead)));
-
-	let kvGroups = $derived(
-		Array.from({ length: nKV }, (_, g) => ({
-			kv: g,
-			qHeads: Array.from({ length: app.nRep }, (_, r) => g * app.nRep + r)
-		}))
-	);
-
-	function cellValue(q: number, k: number, stage: AttentionStage): number {
-		const idx = q * T + k;
-		const scaled = scoresMat.mat[idx] ?? 0;
-		if (stage === 'raw') return scaled * sqrtHd;
-		if (stage === 'scaled') return scaled;
-		if (stage === 'masked') return k > q ? -Infinity : scaled;
-		return probsMat.mat[idx] ?? 0;
-	}
-
-	function cellBg(q: number, k: number, stage: AttentionStage): string {
-		if ((stage === 'masked' || stage === 'probs') && k > q) {
-			return 'background: repeating-linear-gradient(135deg,#f8fafc,#f8fafc 3px,#f1f5f9 3px,#f1f5f9 6px); color: #94a3b8;';
+	let qkRange = $derived.by((): [number, number] => {
+		if (!rawQkMat.length) return [-10, 10];
+		let mn = Infinity;
+		let mx = -Infinity;
+		for (let i = 0; i < rawQkMat.length; i++) {
+			if (rawQkMat[i] < mn) mn = rawQkMat[i];
+			if (rawQkMat[i] > mx) mx = rawQkMat[i];
 		}
-		if (stage === 'probs') {
-			const p = probsMat.mat[q * T + k] ?? 0;
-			const alpha = Math.min(0.95, Math.pow(p, 0.65) * 0.92 + 0.04);
-			const textCol = p > 0.42 ? '#ffffff' : '#1e1b4b';
-			return `background-color: rgba(79, 70, 229, ${alpha.toFixed(3)}); color: ${textCol};`;
-		}
-		const v = cellValue(q, k, stage);
-		const norm = Math.max(-1, Math.min(1, v / (stage === 'raw' ? 35 : 4)));
-		if (norm >= 0) {
-			return `background-color: rgba(225, 29, 72, ${(norm * 0.55 + 0.05).toFixed(3)}); color: #1e293b;`;
-		}
-		return `background-color: rgba(37, 99, 235, ${(-norm * 0.55 + 0.05).toFixed(3)}); color: #1e293b;`;
-	}
+		return [mn, mx];
+	});
 
-	const STAGES: { id: AttentionStage; label: string; tip: string }[] = [
-		{ id: 'raw', label: '1. QKᵀ', tip: '旋转后 128 维向量的原始点积 q_rope · k_rope' },
-		{ id: 'scaled', label: '2. ÷√128', tip: '除以 √d_k = 11.314，防止点积方差过大导致 Softmax 梯度消失' },
-		{ id: 'masked', label: '3. +因果掩码', tip: '上三角未来位置 (k > q) 置为 −∞，保证自回归因果性' },
-		{ id: 'probs', label: '4. Softmax', tip: '每一行对可见历史位置归一化为概率分布（和为 1）' }
-	];
+	// Circle cell size adapts smoothly so T=4..14 always fits inside the Head Card
+	let cellSize = $derived(Math.max(11, Math.min(20, Math.floor(118 / Math.max(4, T)))));
 
-	// SVG Sankey attention beam geometry
-	const ROW_H = 26;
-	let svgH = $derived(Math.max(80, T * ROW_H));
+	// Visual deck of stacked background cards (10 trailing cards give the 3D stack effect cleanly)
+	const STACK_DEPTH = 9;
+	const stackCards = Array.from({ length: STACK_DEPTH }, (_, i) => ({
+		idx: i + 1,
+		dx: (i + 1) * 3.5,
+		dy: (i + 1) * 4.5,
+		opacity: Math.max(0.18, 0.88 - i * 0.08)
+	}));
 </script>
 
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
 	id="tour-attention"
-	class="flex flex-col rounded-2xl border border-indigo-200/80 bg-gradient-to-b from-indigo-50/35 to-white p-3.5 shadow-xs"
+	class="step relative grid h-full grid-rows-[var(--title-height)_1fr] select-none {isExpanded
+		? 'z-40'
+		: ''}"
 >
-	<!-- Sub-block Title & Residual Bypass Indicator -->
-	<div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-		<div>
-			<div class="flex items-center gap-2">
-				<span
-					class="rounded-md bg-indigo-600 px-2 py-0.5 font-mono text-[11px] font-bold text-white"
-				>
-					GQA 自注意力
-				</span>
-				<h3 class="text-sm font-bold text-slate-900">
-					分组查询注意力 + QK-Norm + RoPE
-				</h3>
-			</div>
-			<p class="mt-0.5 text-[11px] text-slate-500">
-				{nH} 个 Query 头共享 {nKV} 个 KV 头（每 {app.nRep} 个 Q 头复用 1 组 K,V）· head_dim = {hd}
-			</p>
-		</div>
-
-		<!-- Clickable Operation Formula Pills -->
-		<div class="flex flex-wrap items-center gap-1.5">
-			<button
-				type="button"
-				onclick={() => (app.popover = { type: 'rmsnorm', target: 'input' })}
-				class="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 shadow-2xs transition hover:border-indigo-400 hover:text-indigo-700"
-			>
-				① RMSNorm
-			</button>
-			<button
-				type="button"
-				id="tour-qknorm-pill"
-				onclick={() => (app.popover = { type: 'qknorm' })}
-				class="rounded-lg border border-violet-200 bg-violet-50 px-2 py-1 text-[11px] font-semibold text-violet-800 transition hover:bg-violet-100"
-			>
-				② QK-Norm
-			</button>
-			<button
-				type="button"
-				id="tour-rope-pill"
-				onclick={() => (app.popover = { type: 'rope' })}
-				class="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100"
-			>
-				③ RoPE (θ=10⁶)
-			</button>
+	<!-- Step Title -->
+	<div
+		onmouseenter={() => (isHovered = true)}
+		onmouseleave={() => (isHovered = false)}
+		class="flex flex-col justify-end pb-3.5 pl-2"
+	>
+		<div
+			class="w-max text-sm font-medium whitespace-nowrap transition {isHovered || isExpanded
+				? 'text-gray-700'
+				: 'text-gray-400'} {app.tourHighlightId === 'tour-attention-title' ? 'te-highlight px-1' : ''}"
+		>
+			GQA Self-Attention
 		</div>
 	</div>
 
-	<!-- Residual Bypass Top Highway Diagram -->
-	<div
-		class="mb-2.5 flex items-center justify-between rounded-lg border border-dashed border-slate-300 bg-slate-50/80 px-3 py-1 text-[11px] text-slate-600"
-	>
-		<span class="font-mono">x_in [{T}, {d}]</span>
-		<span class="text-slate-400">══════ 残差直通支路 (Residual Stream Bypass) ══════▶</span>
-		<span class="font-mono font-semibold text-indigo-700">⊕ x_mid = x_in + o_proj</span>
-	</div>
+	<!-- 3D Stacked Head Cards Container -->
+	<div class="relative h-fit pr-9 pb-11">
+		<!-- Hover Bounding Box -->
+		<div
+			class="pointer-events-none absolute -top-2 -left-1 h-[calc(100%-4px)] w-[calc(100%+4px)] rounded-lg border-2 border-dashed border-gray-300 transition-opacity {isHovered &&
+			!isExpanded
+				? 'opacity-80'
+				: 'opacity-0'}"
+		></div>
 
-	<!-- GQA 8 KV Groups x 2 Q Heads Selector -->
-	<div
-		id="tour-gqa-heads"
-		class="mb-3 rounded-xl border border-indigo-100 bg-white p-2.5 shadow-2xs"
-	>
-		<div class="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-			<span class="text-[11px] font-bold text-slate-700">
-				GQA 头选择器：8 个 KV 组 × 每组 {app.nRep} 个 Q 头
-			</span>
-			<span class="font-mono text-[11px] text-indigo-700">
-				当前: <strong>Q{app.head}</strong>（同组兄弟 <strong>Q{app.siblingHead}</strong>）⇄ 共享
-				<strong class="text-teal-700">KV{app.kvHead}</strong>
-			</span>
-		</div>
-
-		<div class="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
-			{#each kvGroups as grp (grp.kv)}
-				{@const isGrp = grp.kv === app.kvHead}
+		<div class="relative w-full">
+			<!-- Background Stacked Shadow Cards (z=4..12, below SankeyOverlay front z=15!) -->
+			{#each stackCards as sc (sc.idx)}
 				<div
-					class="flex flex-col rounded-lg border p-1 transition-all {isGrp
-						? 'border-teal-500 bg-teal-50/50 shadow-2xs'
-						: 'border-slate-200 bg-slate-50/60'}"
-				>
+					style="transform: translate({sc.dx}px, {sc.dy}px); opacity: {sc.opacity}; z-index: {13 -
+						sc.idx};"
+					class="pointer-events-none absolute inset-0 rounded-md border border-gray-100 bg-white shadow-sm"
+				></div>
+			{/each}
+
+			<!-- Active Top Head Card White Surface (z=13, so SankeyOverlay front z=15 strokes render ON TOP of the white card!) -->
+			<div
+				style="z-index: 13;"
+				class="pointer-events-none absolute inset-0 rounded-md border border-gray-100 bg-white shadow-md"
+			></div>
+
+			<!-- Active Top Head Card Interactive Content (z=22, above SankeyOverlay front z=15!) -->
+			<div
+				style="min-height: var(--head-card-height, 330px); z-index: 22;"
+				class="relative flex w-full items-center justify-between px-4 py-4"
+			>
+				<!-- Top-Left Subtle Qwen3 QK-Norm & RoPE Badges -->
+				<div class="absolute top-2 left-3 z-30 flex items-center gap-1.5">
 					<button
+						id="tour-qknorm-badge"
 						type="button"
-						onclick={() => app.setKvGroup(grp.kv)}
-						class="mb-1 rounded px-1 py-0.5 text-center font-mono text-[10px] font-bold {isGrp
-							? 'bg-teal-600 text-white'
-							: 'text-slate-500 hover:text-slate-800'}"
-						title="KV 头 #{grp.kv}（由 Q{grp.qHeads.join(', Q')} 共同读取）"
+						onclick={(e) => {
+							e.stopPropagation();
+							app.popover = { type: 'qknorm' };
+						}}
+						class="rounded border border-violet-200/90 bg-violet-50/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 transition hover:bg-violet-100 {app.tourHighlightId ===
+						'tour-qknorm-badge'
+							? 'te-highlight te-pointer-up'
+							: ''}"
+						title="点击查看 QK-Norm 逐头 128 维 RMSNorm 前后范数对比"
 					>
-						KV{grp.kv}
+						QK-Norm
 					</button>
-					<div class="grid grid-cols-2 gap-1">
-						{#each grp.qHeads as qh (qh)}
-							{@const activeQ = qh === app.head}
-							<button
-								type="button"
-								onclick={() => app.setHead(qh)}
-								class="rounded py-0.5 font-mono text-[10px] font-semibold transition {activeQ
-									? 'bg-indigo-600 text-white shadow-2xs'
-									: isGrp
-										? 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200'
-										: 'bg-white text-slate-600 hover:bg-indigo-50'}"
-								title="切换查看 Query 头 Q{qh} 的 Q/K/V 向量与注意力矩阵"
-							>
-								Q{qh}
-							</button>
+					<button
+						id="tour-rope-badge"
+						type="button"
+						onclick={(e) => {
+							e.stopPropagation();
+							app.popover = { type: 'rope' };
+						}}
+						class="rounded border border-amber-200/90 bg-amber-50/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800 transition hover:bg-amber-100 {app.tourHighlightId ===
+						'tour-rope-badge'
+							? 'te-highlight te-pointer-up'
+							: ''}"
+						title="点击查看 RoPE 旋转位置编码 (θ=10⁶) 二维旋转圆盘"
+					>
+						RoPE(θ=10⁶)
+					</button>
+				</div>
+
+				<!-- Left Inside Head Card: Key, Query, Value mini-vector columns -->
+				<div class="flex flex-col justify-center gap-6 pt-4 pl-14">
+					<!-- Key Column (Shared KV Head!) -->
+					<div class="relative flex flex-col gap-1">
+						<div
+							class="absolute -top-4 right-0 text-[11px] font-medium whitespace-nowrap text-red-400"
+						>
+							Key
+						</div>
+						{#each app.promptTokens as tok, idx (idx)}
+							{@const isColHov = app.hoveredMatrixCell.col === idx}
+							<div class="relative flex h-[var(--head-vector-height)] items-center">
+								<span
+									class="pointer-events-none absolute right-full mr-2 max-w-[54px] truncate text-right text-[10.5px] transition {isColHov
+										? 'font-semibold text-red-600'
+										: 'text-gray-500'}"
+								>
+									{displayTokenText(tok.text)}
+								</span>
+								<VerticalVector
+									sankeyId="head-key"
+									vec={sliceTHd(lt?.k_rope, idx, app.kvHead)}
+									scheme="red"
+									bgClass={isColHov ? 'bg-red-600 ring-1 ring-red-400' : 'bg-red-400'}
+									sizeClass="x-head"
+									dimLabel="k_rope[{idx}] · KV Head {app.kvHead + 1}/{nKV} · vector({hd})"
+								/>
+							</div>
+						{/each}
+					</div>
+
+					<!-- Query Column (Query Head!) -->
+					<div class="relative flex flex-col gap-1">
+						<div
+							class="absolute -top-4 right-0 text-[11px] font-medium whitespace-nowrap text-blue-400"
+						>
+							Query
+						</div>
+						{#each app.promptTokens as tok, idx (idx)}
+							{@const isRowHov = app.hoveredMatrixCell.row === idx}
+							<div class="relative flex h-[var(--head-vector-height)] items-center">
+								<span
+									class="pointer-events-none absolute right-full mr-2 max-w-[54px] truncate text-right text-[10.5px] transition {isRowHov
+										? 'font-semibold text-blue-600'
+										: 'text-gray-500'}"
+								>
+									{displayTokenText(tok.text)}
+								</span>
+								<VerticalVector
+									sankeyId="head-query"
+									vec={sliceTHd(lt?.q_rope, idx, app.head)}
+									scheme="blue"
+									bgClass={isRowHov ? 'bg-blue-600 ring-1 ring-blue-400' : 'bg-blue-400'}
+									sizeClass="x-head"
+									dimLabel="q_rope[{idx}] · Q Head {app.head + 1}/{nH} · vector({hd})"
+								/>
+							</div>
+						{/each}
+					</div>
+
+					<!-- Value Column (Shared KV Head!) -->
+					<div data-sankey="head-val-box" class="relative flex flex-col gap-1">
+						<div
+							class="absolute -top-4 right-0 text-[11px] font-medium whitespace-nowrap text-green-500"
+						>
+							Value
+						</div>
+						{#each app.promptTokens as tok, idx (idx)}
+							<div class="relative flex h-[var(--head-vector-height)] items-center">
+								<span
+									class="pointer-events-none absolute right-full mr-2 max-w-[54px] truncate text-right text-[10.5px] text-gray-500"
+								>
+									{displayTokenText(tok.text)}
+								</span>
+								<VerticalVector
+									sankeyId="head-val"
+									vec={sliceTHd(lt?.v, idx, app.kvHead)}
+									scheme="green"
+									bgClass="bg-green-400"
+									sizeClass="x-head"
+									dimLabel="v[{idx}] · KV Head {app.kvHead + 1}/{nKV} · vector({hd})"
+								/>
+							</div>
 						{/each}
 					</div>
 				</div>
-			{/each}
-		</div>
-	</div>
 
-	<!-- Horizontal Pipeline Inside Attention: Q/K/V Projections -> QK-Norm & RoPE -> Sankey + Matrix -> Weighted V & O_proj -->
-	<div class="grid grid-cols-1 gap-3 xl:grid-cols-[270px_1fr_215px]">
-		<!-- Column A: Asymmetric Q/K/V + QK-Norm + RoPE for Selected Token & All Tokens -->
-		<div class="flex flex-col gap-2 rounded-xl border border-slate-200/90 bg-white p-2.5">
-			<div class="flex items-center justify-between">
-				<span class="text-xs font-bold text-slate-800">Q / K / V 投影与旋转</span>
-				<span class="font-mono text-[10px] text-slate-500">
-					Token #{app.tokenIdx}「{displayTokenText(app.promptTokens[app.tokenIdx]?.text ?? '')}」
-				</span>
-			</div>
-
-			<!-- Asymmetric Projection Buttons -->
-			<div class="grid grid-cols-3 gap-1 text-center">
-				<button
-					type="button"
-					onclick={() => (app.popover = { type: 'weight', matrix: 'q_proj' })}
-					class="rounded-lg border border-rose-200 bg-rose-50/80 p-1.5 transition hover:bg-rose-100"
-					title="点击查看 q_proj 权重热图与分布（注意 0.6B 中 1024→2048 是升维投影！）"
-				>
-					<div class="font-mono text-[10px] font-bold text-rose-800">W_Q</div>
-					<div class="font-mono text-[9px] text-rose-600">{d}→{nH * hd}</div>
-					<div class="font-mono text-[9px] text-slate-500">
-						{fmtParams(d * nH * hd)}
-					</div>
-				</button>
-				<button
-					type="button"
-					onclick={() => (app.popover = { type: 'weight', matrix: 'k_proj' })}
-					class="rounded-lg border border-teal-200 bg-teal-50/80 p-1.5 transition hover:bg-teal-100"
-					title="点击查看 k_proj 权重热图（仅 8 个头 = 1024 维，只有 Q 的一半！）"
-				>
-					<div class="font-mono text-[10px] font-bold text-teal-800">W_K</div>
-					<div class="font-mono text-[9px] text-teal-600">{d}→{nKV * hd}</div>
-					<div class="font-mono text-[9px] text-slate-500">
-						{fmtParams(d * nKV * hd)}
-					</div>
-				</button>
-				<button
-					type="button"
-					onclick={() => (app.popover = { type: 'weight', matrix: 'v_proj' })}
-					class="rounded-lg border border-sky-200 bg-sky-50/80 p-1.5 transition hover:bg-sky-100"
-					title="点击查看 v_proj 权重热图（8 个头 = 1024 维）"
-				>
-					<div class="font-mono text-[10px] font-bold text-sky-800">W_V</div>
-					<div class="font-mono text-[9px] text-sky-600">{d}→{nKV * hd}</div>
-					<div class="font-mono text-[9px] text-slate-500">
-						{fmtParams(d * nKV * hd)}
-					</div>
-				</button>
-			</div>
-
-			<!-- Live QK-Norm & RoPE Pipeline for Selected Token -->
-			<div class="rounded-lg bg-slate-50 p-2 text-[11px]">
-				<div class="mb-1 flex items-center justify-between">
-					<span class="font-semibold text-slate-700">单头 128d 演化 (Q{app.head} / KV{app.kvHead})</span>
-					<button
-						type="button"
-						onclick={() => (app.popover = { type: 'qknorm' })}
-						class="font-mono text-[10px] text-violet-700 hover:underline"
-					>
-						范数详情 →
-					</button>
-				</div>
-				<div class="space-y-1.5">
-					<div class="flex items-center justify-between gap-1">
-						<span class="font-mono text-[10px] text-rose-700">q 原始</span>
-						<VectorStrip
-							vec={sliceTHd(lt?.q, app.tokenIdx, app.head)}
-							width={112}
-							height={14}
-							label="q"
-							showNorm={true}
-						/>
-					</div>
-					<div class="flex items-center justify-between gap-1">
-						<span class="font-mono text-[10px] text-violet-700">q_norm</span>
-						<VectorStrip
-							vec={sliceTHd(lt?.q_normed, app.tokenIdx, app.head)}
-							width={112}
-							height={14}
-							label="q_normed"
-							showNorm={true}
-							onclick={() => (app.popover = { type: 'qknorm' })}
-						/>
-					</div>
-					<div class="flex items-center justify-between gap-1">
-						<span class="font-mono text-[10px] text-amber-800">q_rope</span>
-						<VectorStrip
-							vec={sliceTHd(lt?.q_rope, app.tokenIdx, app.head)}
-							width={112}
-							height={14}
-							label="q_rope"
-							showNorm={true}
-							onclick={() => (app.popover = { type: 'rope' })}
-						/>
-					</div>
-					<div class="my-1 border-t border-slate-200/80"></div>
-					<div class="flex items-center justify-between gap-1">
-						<span class="font-mono text-[10px] text-teal-700">k_rope</span>
-						<VectorStrip
-							vec={sliceTHd(lt?.k_rope, app.tokenIdx, app.kvHead)}
-							width={112}
-							height={14}
-							label="k_rope"
-							showNorm={true}
-							onclick={() => (app.popover = { type: 'rope' })}
-						/>
-					</div>
-					<div class="flex items-center justify-between gap-1">
-						<span class="font-mono text-[10px] text-sky-700">v 向量</span>
-						<VectorStrip
-							vec={sliceTHd(lt?.v, app.tokenIdx, app.kvHead)}
-							width={112}
-							height={14}
-							label="v"
-							showNorm={true}
-						/>
-					</div>
-				</div>
-				<div class="mt-1.5 font-mono text-[10px] text-slate-500">
-					QK-Norm: ‖q‖ {fmtFloat(qRawNorm, 1)}→{fmtFloat(qNormedNorm, 1)} · ‖k‖ {fmtFloat(
-						kRawNorm,
-						1
-					)}→{fmtFloat(kNormedNorm, 1)}
-				</div>
-			</div>
-		</div>
-
-		<!-- Column B: Sankey Attention Beams + Interactive T x T Attention Matrix -->
-		<div
-			id="tour-attn-matrix"
-			class="flex flex-col rounded-xl border border-slate-200/90 bg-white p-2.5"
-		>
-			<div class="mb-2 flex flex-wrap items-center justify-between gap-1.5">
-				<div class="flex items-center gap-1.5">
-					<span class="text-xs font-bold text-slate-800">
-						注意力矩阵 (Q{app.head} · KV{app.kvHead})
-					</span>
-					<Katex
-						math={'\\text{softmax}\\!\\left(\\frac{Q_{\\text{rope}} K_{\\text{rope}}^\\top}{\\sqrt{128}} + M\\right)'}
-						class="hidden text-xs sm:inline"
-					/>
-				</div>
-
-				<!-- 4-Stage Pill Switcher -->
-				<div class="flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
-					{#each STAGES as st (st.id)}
-						<button
-							type="button"
-							onclick={() => (app.attnStage = st.id)}
-							title={st.tip}
-							class="rounded-md px-2 py-0.5 text-[10px] font-semibold transition {app.attnStage ===
-							st.id
-								? 'bg-white text-indigo-700 shadow-2xs'
-								: 'text-slate-600 hover:text-slate-900'}"
+				<!-- Center Inside Head Card: Circle Attention Matrix (Collapsed = 1 matrix; Expanded = 3 matrices!) -->
+				<div class="relative z-30 mx-3 flex items-center">
+					{#if !isExpanded}
+						<!-- Collapsed: Single Clean Softmax Circle Matrix + "Attention 🔍" -->
+						<div
+							id="tour-attn-circle"
+							onclick={(e) => {
+								e.stopPropagation();
+								app.setExpanded('attention');
+							}}
+							class="relative flex cursor-pointer flex-col items-center rounded-lg p-2.5 transition hover:bg-gray-50/80 {app.tourHighlightId ===
+							'tour-attn-circle'
+								? 'te-pointer-up'
+								: ''}"
 						>
-							{st.label}
-						</button>
-					{/each}
-				</div>
-			</div>
+							<CircleMatrix
+								{T}
+								mat={probsMat}
+								mode="probs"
+								{cellSize}
+								sankeyRole="both"
+								oncellclick={() => app.setExpanded('attention')}
+							/>
+							<div
+								class="mt-2 flex items-center gap-1 text-xs font-medium text-gray-400 transition hover:text-gray-700 {app.tourHighlightId ===
+								'tour-attn-circle'
+									? 'te-highlight px-1'
+									: ''}"
+							>
+								<span>Attention</span>
+								<svg
+									class="h-3.5 w-3.5"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="1.8"
+									viewBox="0 0 24 24"
+								>
+									<path
+										stroke-linecap="round"
+										stroke-linejoin="round"
+										d="M21 21l-4.35-4.35M11 8v6m-3-3h6m5 0a8 8 0 11-16 0 8 8 0 0116 0z"
+									/>
+								</svg>
+							</div>
+						</div>
+					{:else}
+						<!-- Expanded In-Place: Dot Product -> Scaling · Mask -> Softmax (with click-cell detail!) -->
+						<div
+							onclick={(e) => e.stopPropagation()}
+							class="flex items-center gap-3 px-2 py-2"
+						>
+							<!-- 1. Dot Product -->
+							<div class="flex flex-col items-center">
+								<CircleMatrix
+									{T}
+									mat={rawQkMat}
+									mode="qk"
+									{cellSize}
+									sankeyRole="initial"
+									oncellclick={(r, c) => {
+										app.tokenIdx = r;
+										app.popover = { type: 'attn-cell', qIdx: r, kIdx: c };
+									}}
+								/>
+								<div class="mt-1.5 text-xs text-gray-500">Dot product</div>
+								<div class="mt-1 flex w-full items-center gap-1 px-1 font-mono text-[10px] text-gray-500">
+									<span>{qkRange[0].toFixed(0)}</span>
+									<div
+										class="h-1.5 flex-1 border border-gray-200 bg-gradient-to-r from-white to-purple-700"
+									></div>
+									<span>{qkRange[1].toFixed(0)}</span>
+								</div>
+							</div>
 
-			<!-- Sankey Token-to-Token Ribbons + Matrix Grid -->
-			<div class="thin-scroll flex items-start gap-2 overflow-x-auto pb-1">
-				<!-- Left Mini Sankey Token-to-Token Attention Flow -->
-				<div class="hidden shrink-0 flex-col sm:flex">
-					<div class="mb-1 text-center text-[9px] font-semibold text-slate-400">
-						Query #{activeQRow} 注意力流向
-					</div>
-					<div class="flex items-center">
-						<div class="flex flex-col" style="gap: 0px;">
-							{#each app.promptTokens as tok, idx (idx)}
+							<span class="text-gray-300">→</span>
+
+							<!-- 2. Scaling · Mask -->
+							<div class="flex flex-col items-center">
+								<CircleMatrix
+									{T}
+									mat={scoresMat}
+									mode="masked"
+									{cellSize}
+									oncellclick={(r, c) => {
+										app.tokenIdx = r;
+										app.popover = { type: 'attn-cell', qIdx: r, kIdx: c };
+									}}
+								/>
+								<div class="mt-1.5 text-xs text-gray-500">Scaling · Mask</div>
+								<div class="mt-1 flex w-full items-center gap-1 px-1 font-mono text-[10px] text-gray-500">
+									<span>-3.0</span>
+									<div
+										class="h-1.5 flex-1 border border-gray-200 bg-gradient-to-r from-white to-purple-700"
+									></div>
+									<span>3.0</span>
+								</div>
+							</div>
+
+							<span class="text-gray-300">→</span>
+
+							<!-- 3. Softmax -->
+							<div class="flex flex-col items-center">
+								<CircleMatrix
+									{T}
+									mat={probsMat}
+									mode="probs"
+									{cellSize}
+									sankeyRole="out"
+									oncellclick={(r, c) => {
+										app.tokenIdx = r;
+										app.popover = { type: 'attn-cell', qIdx: r, kIdx: c };
+									}}
+								/>
 								<button
 									type="button"
-									onclick={() => (app.tokenIdx = idx)}
-									class="flex h-[26px] w-14 items-center justify-end truncate pr-1 font-mono text-[10px] {idx ===
-									activeQRow
-										? 'font-bold text-indigo-700'
-										: 'text-slate-500'}"
+									onclick={() => app.setExpanded(null)}
+									class="mt-1.5 flex items-center gap-1 text-xs font-medium text-purple-700 hover:underline"
 								>
-									{displayTokenText(tok.text)}
+									<span>Softmax</span>
+									<span class="text-[10px] text-gray-400">(收起)</span>
 								</button>
-							{/each}
-						</div>
-
-						<svg width="86" height={svgH} class="shrink-0 overflow-visible">
-							{#each app.promptTokens as _, kIdx (kIdx)}
-								{#if kIdx <= activeQRow}
-									{@const w = probsMat.mat[activeQRow * T + kIdx] ?? 0}
-									{@const y1 = activeQRow * ROW_H + ROW_H / 2}
-									{@const y2 = kIdx * ROW_H + ROW_H / 2}
-									{@const isHov = app.hoveredKeyIdx === kIdx}
-									<path
-										d="M 2 {y1} C 42 {y1}, 44 {y2}, 84 {y2}"
-										fill="none"
-										stroke={isHov ? '#e11d48' : '#4f46e5'}
-										stroke-width={Math.max(1, w * 11)}
-										stroke-opacity={Math.max(0.12, Math.min(0.95, w * 1.25))}
-									/>
-								{/if}
-							{/each}
-						</svg>
-
-						<div class="flex flex-col">
-							{#each app.promptTokens as tok, kIdx (kIdx)}
-								{@const w = kIdx <= activeQRow ? (probsMat.mat[activeQRow * T + kIdx] ?? 0) : 0}
-								<div
-									class="flex h-[26px] w-20 items-center gap-1 pl-1 font-mono text-[10px] {kIdx >
-									activeQRow
-										? 'text-slate-300'
-										: 'text-slate-700'}"
-								>
-									<span class="truncate">{displayTokenText(tok.text)}</span>
-									{#if kIdx <= activeQRow}
-										<span class="ml-auto text-[9px] font-semibold text-indigo-600 tabular-nums">
-											{fmtPct(w, 0)}
-										</span>
-									{/if}
+								<div class="mt-1 flex w-full items-center gap-1 px-1 font-mono text-[10px] text-gray-500">
+									<span>0.0</span>
+									<div
+										class="h-1.5 flex-1 border border-gray-200 bg-gradient-to-r from-white to-purple-700"
+									></div>
+									<span>1.0</span>
 								</div>
-							{/each}
+							</div>
 						</div>
+					{/if}
+				</div>
+
+				<!-- Right Inside Head Card: Attention Head Out mini-vector column -->
+				<div data-sankey="head-out-box" class="mr-3 flex flex-col gap-1">
+					<div class="relative flex flex-col gap-1">
+						<div
+							class="absolute -top-4 left-1/2 -translate-x-1/2 text-[11px] font-medium text-purple-400"
+						>
+							Out
+						</div>
+						{#each app.promptTokens as _, idx (idx)}
+							<div class="flex h-[var(--head-vector-height)] items-center">
+								<VerticalVector
+									sankeyId="head-out"
+									vec={sliceTHd(lt?.attn_heads, idx, app.head)}
+									scheme="purple"
+									bgClass="bg-purple-500"
+									sizeClass="x-head"
+									dimLabel="attn_out[{idx}] · Head {app.head + 1}/{nH} · vector({hd})"
+								/>
+							</div>
+						{/each}
 					</div>
 				</div>
 
-				<!-- Interactive T x T Attention Matrix Table -->
-				<div class="min-w-0 flex-1">
-					<table class="border-collapse font-mono text-[10px]">
-						<thead>
-							<tr>
-								<th class="p-1 text-right text-[9px] font-semibold text-slate-400">Q \ K</th>
-								{#each app.promptTokens as kTok, kIdx (kIdx)}
-									<th
-										class="max-w-[44px] truncate px-1 py-0.5 text-center font-medium text-slate-600 {app.hoveredKeyIdx ===
-										kIdx
-											? 'bg-indigo-50 font-bold text-indigo-700'
-											: ''}"
-										title="Key #{kIdx}: {kTok.text}"
-									>
-										{displayTokenText(kTok.text).slice(0, 4)}
-									</th>
-								{/each}
-							</tr>
-						</thead>
-						<tbody>
-							{#each app.promptTokens as qTok, qIdx (qIdx)}
-								{@const isSelRow = qIdx === app.tokenIdx}
-								<tr class={isSelRow ? 'ring-1 ring-indigo-500' : ''}>
-									<td
-										onclick={() => (app.tokenIdx = qIdx)}
-										class="max-w-[54px] cursor-pointer truncate pr-1.5 py-0.5 text-right font-medium {isSelRow
-											? 'font-bold text-indigo-700'
-											: 'text-slate-600 hover:text-indigo-600'}"
-										title="Query #{qIdx}: {qTok.text}"
-									>
-										{displayTokenText(qTok.text).slice(0, 5)}
-									</td>
-									{#each app.promptTokens as _, kIdx (kIdx)}
-										{@const val = cellValue(qIdx, kIdx, app.attnStage)}
-										<td class="p-0.5">
-											<button
-												type="button"
-												onmouseenter={() => {
-													app.hoveredQueryIdx = qIdx;
-													app.hoveredKeyIdx = kIdx;
-												}}
-												onmouseleave={() => {
-													app.hoveredQueryIdx = null;
-													app.hoveredKeyIdx = null;
-												}}
-												onclick={() => {
-													app.tokenIdx = qIdx;
-													app.popover = { type: 'attn-cell', qIdx, kIdx };
-												}}
-												style={cellBg(qIdx, kIdx, app.attnStage)}
-												class="flex h-[24px] w-[38px] items-center justify-center rounded-xs text-[9.5px] font-medium tabular-nums transition-transform hover:z-10 hover:scale-110 hover:ring-2 hover:ring-indigo-600"
-												title="点击查看 Q[{qIdx}]·K[{kIdx}] 的 128 维点积与 Softmax 计算明细"
-											>
-												{#if !Number.isFinite(val)}
-													−∞
-												{:else if app.attnStage === 'probs'}
-													{(val * 100).toFixed(0)}%
-												{:else}
-													{val.toFixed(1)}
-												{/if}
-											</button>
-										</td>
-									{/each}
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-			</div>
-			<p class="mt-1 text-[10px] text-slate-400">
-				💡 悬停任意格子可联动左侧注意力流向曲线；<strong>点击任意格子</strong>弹出 128 维点积与 Softmax 精确数值拆解。
-			</p>
-		</div>
-
-		<!-- Column C: Weighted Value Sum -> Concat 16 heads -> W_O -> + Residual = resid_mid -->
-		<div class="flex flex-col justify-between gap-2 rounded-xl border border-slate-200/90 bg-white p-2.5">
-			<div>
-				<div class="mb-1.5 flex items-center justify-between">
-					<span class="text-xs font-bold text-slate-800">加权求和与输出投影</span>
+				<!-- Bottom-Right Head Stack Pager (exact original "Head 1 of 16 < >" + GQA Shared KV tag!) -->
+				<div
+					id="tour-head-pager"
+					class="absolute right-3 bottom-2 z-30 flex items-center gap-1.5 text-xs text-gray-400 {app.tourHighlightId ===
+					'tour-head-pager'
+						? 'te-highlight te-pointer-left px-1.5 py-0.5'
+						: ''}"
+				>
+					<span class="font-medium text-gray-500">
+						Head {app.head + 1} of {nH}
+						<span class="font-mono text-[10.5px] text-teal-600">(共享 KV {app.kvHead + 1}/{nKV})</span>
+					</span>
 					<button
 						type="button"
-						onclick={() => (app.popover = { type: 'weight', matrix: 'o_proj' })}
-						class="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100"
+						onclick={(e) => {
+							e.stopPropagation();
+							app.setHead(app.head - 1);
+						}}
+						aria-label="Previous head"
+						class="rounded border border-gray-300 bg-white px-1.5 py-0.5 text-gray-500 shadow-2xs hover:border-gray-400 hover:text-gray-800"
 					>
-						W_O ({nH * hd}→{d})
+						‹
 					</button>
-				</div>
-				<p class="mb-2 text-[10px] text-slate-500">
-					16 个头的 128d 输出拼接为 <strong>{nH * hd}d</strong>，经 <code class="font-mono">o_proj</code>
-					投回残差维度 <strong>{d}d</strong> 并与输入相加：
-				</p>
-
-				<div class="space-y-1.5 rounded-lg bg-slate-50 p-2">
-					<div class="text-[10px] font-semibold text-slate-600">
-						Token #{app.tokenIdx}「{displayTokenText(app.promptTokens[app.tokenIdx]?.text ?? '')}」
-					</div>
-					<div class="flex items-center justify-between gap-1">
-						<span class="font-mono text-[10px] text-slate-600">head_{app.head}</span>
-						<VectorStrip
-							vec={sliceTHd(lt?.attn_heads, app.tokenIdx, app.head)}
-							width={88}
-							height={15}
-							label="attn_head"
-							showNorm={true}
-						/>
-					</div>
-					<div class="flex items-center justify-between gap-1">
-						<span class="font-mono text-[10px] text-indigo-700">o_proj</span>
-						<VectorStrip
-							vec={row2D(lt?.o_proj, app.tokenIdx)}
-							width={88}
-							height={15}
-							label="o_proj"
-							showNorm={true}
-						/>
-					</div>
-					<div class="flex items-center justify-between gap-1 border-t border-slate-200 pt-1">
-						<span class="font-mono text-[10px] font-bold text-slate-900">⊕ x_mid</span>
-						<VectorStrip
-							vec={row2D(lt?.resid_mid, app.tokenIdx)}
-							width={88}
-							height={16}
-							label="resid_mid"
-							showNorm={true}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<!-- Per-token resid_mid mini stack -->
-			<div class="rounded-lg border border-slate-100 bg-slate-50/70 p-1.5">
-				<div class="mb-1 flex justify-between font-mono text-[9px] text-slate-400">
-					<span>所有位置 resid_mid</span>
-					<span>[{T}, {d}]</span>
-				</div>
-				<div class="flex flex-col gap-1">
-					{#each app.promptTokens as tok, t (t)}
-						<div class="flex items-center justify-between gap-1">
-							<span class="w-12 truncate font-mono text-[9px] text-slate-500">
-								{displayTokenText(tok.text)}
-							</span>
-							<VectorStrip
-								vec={row2D(lt?.resid_mid, t)}
-								width={118}
-								height={10}
-								absmax={lt?.resid_mid?.absmax ?? 0}
-								selected={t === app.tokenIdx}
-								onclick={() => (app.tokenIdx = t)}
-							/>
-						</div>
-					{/each}
+					<button
+						type="button"
+						onclick={(e) => {
+							e.stopPropagation();
+							app.setHead(app.head + 1);
+						}}
+						aria-label="Next head"
+						class="rounded border border-gray-300 bg-white px-1.5 py-0.5 text-gray-500 shadow-2xs hover:border-gray-400 hover:text-gray-800"
+					>
+						›
+					</button>
 				</div>
 			</div>
 		</div>

@@ -132,7 +132,7 @@ export interface ExampleManifest {
 		tensors: TensorEntry[];
 		steps: DecodeStep[];
 	};
-	logit_lens: LogitLensCell[][][]; // [layer][pos][top5]
+	logit_lens: LogitLensCell[][][];
 	logit_lens_track: {
 		token: TokenInfo;
 		layers: LogitLensTrackLayer[];
@@ -166,13 +166,28 @@ export interface WeightsMeta {
 
 export type AttentionStage = 'raw' | 'scaled' | 'masked' | 'probs';
 
+export type ExpandedBlockId = 'embedding' | 'attention' | 'softmax' | null;
+
+export type SamplingMode = 'top-k' | 'top-p';
+
 export type DeepDiveTab = 'logit-lens' | 'kv-cache' | 'model-compare' | 'params';
 
 export type PopoverKind =
 	| { type: 'rmsnorm'; target: 'input' | 'post_attn' | 'final' }
 	| { type: 'qknorm' }
 	| { type: 'rope' }
-	| { type: 'weight'; matrix: 'embed' | 'q_proj' | 'k_proj' | 'v_proj' | 'o_proj' | 'gate_proj' | 'up_proj' | 'down_proj' }
+	| {
+			type: 'weight';
+			matrix:
+				| 'embed'
+				| 'q_proj'
+				| 'k_proj'
+				| 'v_proj'
+				| 'o_proj'
+				| 'gate_proj'
+				| 'up_proj'
+				| 'down_proj';
+	  }
 	| { type: 'attn-cell'; qIdx: number; kIdx: number }
 	| { type: 'swiglu' }
 	| null;

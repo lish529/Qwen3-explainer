@@ -3,12 +3,14 @@
 
 @layer base {
 	:root {
-		--q-indigo: #4f46e5;
-		--q-blue: #2563eb;
-		--q-teal: #0d9488;
-		--q-amber: #d97706;
-		--q-rose: #e11d48;
-		--q-violet: #7c3aed;
+		--predicted-color: #7c3aed;
+		--textbook-highlight-color: #2563eb;
+		--textbook-highlight-bg: linear-gradient(
+			to top,
+			rgba(253, 224, 71, 0.45),
+			rgba(253, 224, 71, 0.22),
+			rgba(253, 224, 71, 0)
+		);
 	}
 
 	body {
@@ -20,6 +22,8 @@
 			'Hiragino Sans GB',
 			'Microsoft YaHei',
 			sans-serif;
+		background-color: #ffffff;
+		color: #1f2937;
 	}
 
 	code,
@@ -30,29 +34,92 @@
 	}
 }
 
-/* Textbook guided tour highlight pulse */
-.tour-highlight {
-	outline: 2.5px solid #4f46e5 !important;
-	outline-offset: 3px;
-	box-shadow: 0 0 0 6px rgba(79, 70, 229, 0.16) !important;
+/* Polo Club Transformer Explainer Vector & Diagram Primitives */
+.te-vector {
+	position: relative;
+	width: 12px;
+	height: var(--vector-height, 22px);
+	flex-shrink: 0;
+	border-radius: 1.5px;
+	overflow: hidden;
 	transition:
-		box-shadow 0.25s ease,
-		outline-color 0.25s ease;
+		transform 0.15s ease,
+		box-shadow 0.15s ease;
 }
 
-/* Custom thin scrollbars for horizontal flow and matrices */
+.te-vector.x3 {
+	height: calc(var(--vector-height, 22px) * 3);
+}
+
+.te-vector.x-head {
+	width: 10px;
+	height: var(--head-vector-height, 12px);
+}
+
+/* Subtle Textbook yellow marker highlight & animated pointer */
+.te-highlight {
+	background: var(--textbook-highlight-bg) !important;
+	color: #1d4ed8 !important;
+	border-radius: 4px;
+}
+
+.te-box-highlight {
+	border-color: #3b82f6 !important;
+	box-shadow:
+		0 0 0 3px rgba(59, 130, 246, 0.16),
+		inset 0 0 12px rgba(253, 224, 71, 0.22) !important;
+}
+
+@keyframes finger-bounce-y {
+	0%,
+	100% {
+		transform: translate(-50%, 0);
+	}
+	50% {
+		transform: translate(-50%, -5px);
+	}
+}
+
+@keyframes finger-bounce-x {
+	0%,
+	100% {
+		transform: translate(0, -50%);
+	}
+	50% {
+		transform: translate(-5px, -50%);
+	}
+}
+
+.te-pointer-up::after {
+	content: '👆';
+	position: absolute;
+	bottom: -1.9rem;
+	left: 50%;
+	font-size: 1.35rem;
+	pointer-events: none;
+	z-index: 60;
+	animation: finger-bounce-y 1.3s ease-in-out infinite;
+}
+
+.te-pointer-left::after {
+	content: '👈';
+	position: absolute;
+	right: -1.75rem;
+	top: 50%;
+	font-size: 1.35rem;
+	pointer-events: none;
+	z-index: 60;
+	animation: finger-bounce-x 1.3s ease-in-out infinite;
+}
+
 .thin-scroll::-webkit-scrollbar {
-	height: 7px;
-	width: 7px;
+	height: 6px;
+	width: 6px;
 }
 .thin-scroll::-webkit-scrollbar-track {
-	background: #f1f5f9;
-	border-radius: 4px;
+	background: transparent;
 }
 .thin-scroll::-webkit-scrollbar-thumb {
-	background: #cbd5e1;
-	border-radius: 4px;
-}
-.thin-scroll::-webkit-scrollbar-thumb:hover {
-	background: #94a3b8;
+	background: #d1d5db;
+	border-radius: 3px;
 }
