@@ -1,0 +1,8 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+transformers>=4.51,<5
+safetensors
+huggingface_hub
+numpy
+pyyaml
+pytest

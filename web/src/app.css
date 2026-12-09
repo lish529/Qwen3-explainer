@@ -1,0 +1,58 @@
+@import 'tailwindcss';
+@import 'katex/dist/katex.min.css';
+
+@layer base {
+	:root {
+		--q-indigo: #4f46e5;
+		--q-blue: #2563eb;
+		--q-teal: #0d9488;
+		--q-amber: #d97706;
+		--q-rose: #e11d48;
+		--q-violet: #7c3aed;
+	}
+
+	body {
+		font-family:
+			'Inter',
+			-apple-system,
+			BlinkMacSystemFont,
+			'PingFang SC',
+			'Hiragino Sans GB',
+			'Microsoft YaHei',
+			sans-serif;
+	}
+
+	code,
+	pre,
+	.font-mono {
+		font-family:
+			'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo, Monaco, Consolas, monospace;
+	}
+}
+
+/* Textbook guided tour highlight pulse */
+.tour-highlight {
+	outline: 2.5px solid #4f46e5 !important;
+	outline-offset: 3px;
+	box-shadow: 0 0 0 6px rgba(79, 70, 229, 0.16) !important;
+	transition:
+		box-shadow 0.25s ease,
+		outline-color 0.25s ease;
+}
+
+/* Custom thin scrollbars for horizontal flow and matrices */
+.thin-scroll::-webkit-scrollbar {
+	height: 7px;
+	width: 7px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+	background: #f1f5f9;
+	border-radius: 4px;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+	background: #cbd5e1;
+	border-radius: 4px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+	background: #94a3b8;
+}

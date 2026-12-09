@@ -1,0 +1,23 @@
+# Preset examples. Every example is run through the REAL model in CI
+# (GitHub Actions) and all intermediate tensors are exported for the site.
+# Keep prompts short (<= ~16 tokens) so every token stays visible.
+gen_steps: 8
+examples:
+  - id: future-ai
+    title: 中文续写
+    prompt: "人工智能的未来是"
+  - id: poem
+    title: 古诗接龙
+    prompt: "床前明月光，疑是地上"
+  - id: capital
+    title: 事实回忆 (English)
+    prompt: "The capital of France is"
+  - id: code
+    title: 写代码
+    prompt: "def fibonacci(n):"
+  - id: math
+    title: 算术推理
+    prompt: "小明有3个苹果，又买了5个，一共有"
+  - id: chat
+    title: Chat 模板 (非思考模式)
+    prompt: "<|im_start|>user\n你好<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
